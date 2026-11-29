@@ -1,17 +1,52 @@
-import Fastify, { type FastifyInstance } from "fastify";
+import Fastify, { type FastifyError, type FastifyInstance } from "fastify";
+import { errorResponseBody, isGatewayError } from "./core/errors.js";
+import { registerChatCompletions } from "./routes/chat-completions.js";
 
 /**
  * Builds the Fastify app without starting to listen.
  *
  * Why a factory: tests call buildServer() and use app.inject() to send in-process
  * requests (no open port, no network), and src/index.ts calls it to run the real server.
- * Later units register routes (/v1/chat/completions, /v1/models) and the auth hook here.
+ * Later units register more routes (/v1/models) and the auth hook here.
  */
 export function buildServer(opts: { logger?: boolean } = {}): FastifyInstance {
   const app = Fastify({ logger: opts.logger ?? false });
 
+  // The API is JSON only. Fastify also parses text/plain by default; removing that parser
+  // makes any non-JSON body a clear 415 instead of a confusing "body must be an object" 400.
+  app.removeContentTypeParser("text/plain");
+
   // Liveness only: says the process is up. It does not check providers or Postgres.
   app.get("/health", () => ({ status: "ok" }));
+
+  registerChatCompletions(app);
+
+  /**
+   * Every error leaves the gateway as an OpenAI-style body ({error:{message,type,code,param}}):
+   *   - GatewayError: its own status and body (thrown by validation now, adapters later).
+   *   - Fastify's own 4xx (malformed JSON 400, wrong content type 415, body too large 413):
+   *     invalid_request with Fastify's status and message. These messages describe the request,
+   *     not our internals, so they are safe to show.
+   *   - Anything else is a bug: 500 internal_error with a generic message. The detail goes to
+   *     the server log only, because it can contain internals (stack, paths, upstream bodies).
+   */
+  app.setErrorHandler((err: FastifyError, req, reply) => {
+    if (isGatewayError(err)) {
+      return reply.code(err.httpStatus).send(err.toResponseBody());
+    }
+    const status = err.statusCode;
+    if (status !== undefined && status >= 400 && status < 500) {
+      return reply.code(status).send(errorResponseBody("invalid_request", err.message));
+    }
+    req.log.error({ err }, "unhandled error");
+    return reply.code(500).send(errorResponseBody("internal_error", "internal server error"));
+  });
+
+  app.setNotFoundHandler((req, reply) => {
+    return reply
+      .code(404)
+      .send(errorResponseBody("invalid_request", `unknown route: ${req.method} ${req.url}`));
+  });
 
   return app;
 }

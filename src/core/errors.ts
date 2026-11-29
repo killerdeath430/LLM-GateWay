@@ -76,13 +76,25 @@ export class GatewayError extends Error {
   }
 
   /** OpenAI-style error body, so OpenAI SDK clients surface the message normally. */
-  toResponseBody(): {
-    error: { message: string; type: ErrorType; code: ErrorType; param: string | null };
-  } {
-    return {
-      error: { message: this.message, type: this.type, code: this.type, param: this.param },
-    };
+  toResponseBody(): ErrorResponseBody {
+    return errorResponseBody(this.type, this.message, this.param);
   }
+}
+
+export interface ErrorResponseBody {
+  error: { message: string; type: ErrorType; code: ErrorType; param: string | null };
+}
+
+/**
+ * The single place the error body shape is built. Used by GatewayError and by the server's
+ * error/not-found handlers for cases that carry a non-default status (404, 413, 415).
+ */
+export function errorResponseBody(
+  type: ErrorType,
+  message: string,
+  param: string | null = null,
+): ErrorResponseBody {
+  return { error: { message, type, code: type, param } };
 }
 
 export function isGatewayError(x: unknown): x is GatewayError {
