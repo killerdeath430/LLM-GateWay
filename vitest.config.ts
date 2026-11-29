@@ -4,8 +4,8 @@ export default defineConfig({
   test: {
     include: ["tests/**/*.test.ts"],
     environment: "node",
-    // Tests never call real providers (decision D11). Live smoke tests will live in
-    // tests/live/ and only run when LIVE_TESTS=1 is set.
+    // Tests never call real providers. Live smoke tests live in tests/live/ and run only via
+    // `npm run test:live` (vitest.live.config.ts).
     exclude: ["tests/live/**", "node_modules/**"],
   },
 });

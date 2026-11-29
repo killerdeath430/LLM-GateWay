@@ -15,6 +15,7 @@
     "lint": "eslint . && prettier --check .",
     "format": "prettier --write .",
     "test": "vitest run",
+    "test:live": "vitest run -c vitest.live.config.ts",
     "migrate": "node --env-file-if-exists=.env --import tsx scripts/migrate.ts",
     "connectivity": "node --env-file-if-exists=.env --import tsx scripts/connectivity.ts",
     "baseline": "node --env-file-if-exists=.env --import tsx scripts/baseline.ts",
