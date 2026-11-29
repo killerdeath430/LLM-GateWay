@@ -1,7 +1,8 @@
 /**
  * Live smoke test: one tiny real call per adapter. Run with `npm run test:live` only.
  * Each call costs one free-tier request (Ollama is local). Keys come from .env; a provider
- * without a key is skipped, not failed. Ollama is added in Unit 1.3c.
+ * without a key is skipped, not failed. Ollama is skipped when
+ * SKIP_OLLAMA=1 (e.g. when the local server isn't running).
  *
  * Checks the adapter against the real API, not the mocks: right shape back, non-empty answer,
  * usage reported. Prints nothing that could contain a key.
@@ -10,6 +11,7 @@ import { describe, expect, it } from "vitest";
 import type { ChatRequest } from "../../src/core/types.js";
 import { GeminiAdapter } from "../../src/providers/gemini.js";
 import { GroqAdapter } from "../../src/providers/groq.js";
+import { OllamaAdapter } from "../../src/providers/ollama.js";
 
 const base = {
   requestedModel: "live-test",
@@ -43,5 +45,19 @@ describe.skipIf(!process.env.GEMINI_API_KEY)("gemini (live)", () => {
     expect(res.content.toLowerCase()).toContain("pong");
     expect(res.finishReason).toBe("stop");
     expect(res.usage?.inputTokens).toBeGreaterThan(0);
+  });
+});
+
+describe.skipIf(process.env.SKIP_OLLAMA === "1")("ollama (live, local)", () => {
+  it("answers a tiny prompt", async () => {
+    const adapter = new OllamaAdapter(
+      process.env.OLLAMA_BASE_URL ? { baseUrl: process.env.OLLAMA_BASE_URL } : {},
+    );
+    const req: ChatRequest = { ...base, provider: "ollama", providerModel: "qwen2.5-coder:7b" };
+    // Generous: the first call may include loading the model into memory.
+    const res = await adapter.complete(req, AbortSignal.timeout(110_000));
+    expect(res.content.toLowerCase()).toContain("pong");
+    expect(res.finishReason).toBe("stop");
+    expect(res.usage?.outputTokens).toBeGreaterThan(0);
   });
 });
