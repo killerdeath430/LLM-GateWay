@@ -1,0 +1,33 @@
+# Model routing for the gateway. Loaded and strictly validated at startup by
+# src/config/models.ts: any mistake here stops the server with a message naming the entry.
+#
+# Clients send either an alias (fast, smart, local) or an exact model id. A model id is always
+# "<provider>/<model>", derived from the entries below, e.g. groq/openai/gpt-oss-20b.
+# Only models listed here can be used: this keeps free-tier quota and cost tracking under control.
+
+version: 1
+
+# How long the gateway waits for each provider before answering 504 provider_timeout.
+providers:
+  groq:
+    timeout_ms: 60000
+  gemini:
+    timeout_ms: 60000 # free-tier latency is heavy-tailed (see the README baseline)
+  ollama:
+    timeout_ms: 120000 # local 7B model; long answers can take over a minute
+
+# Model ids chosen and verified in Unit 0.3 (real calls, not docs).
+models:
+  - provider: groq
+    model: openai/gpt-oss-20b
+  - provider: gemini
+    model: gemini-3.1-flash-lite
+  - provider: ollama
+    model: qwen2.5-coder:7b
+
+aliases:
+  fast: groq/openai/gpt-oss-20b # lowest latency in the direct baseline
+  # "smart" is the other hosted provider, not a stronger model: Flash Lite was the only Gemini
+  # model that worked reliably on this free tier (Unit 0.3).
+  smart: gemini/gemini-3.1-flash-lite
+  local: ollama/qwen2.5-coder:7b # runs on this machine; no quota, hardware-bound latency

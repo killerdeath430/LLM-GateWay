@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { buildServer } from "../src/server.js";
+import { realConfig } from "./helpers/config.js";
 
 let app: FastifyInstance | undefined;
 afterEach(async () => {
@@ -10,7 +11,7 @@ afterEach(async () => {
 });
 
 function post(payload: string | object, headers: Record<string, string> = {}) {
-  app ??= buildServer();
+  app ??= buildServer({ config: realConfig });
   return app.inject({
     method: "POST",
     url: "/v1/chat/completions",
@@ -60,16 +61,50 @@ describe("POST /v1/chat/completions", () => {
   });
 
   it("returns 400 when the body is missing", async () => {
-    app = buildServer();
+    app = buildServer({ config: realConfig });
     const res = await app.inject({ method: "POST", url: "/v1/chat/completions" });
     expect(res.statusCode).toBe(400);
     expect(res.json()).toMatchObject({ error: { type: "invalid_request" } });
   });
 });
 
+describe("model resolution and GET /v1/models", () => {
+  it("returns 400 with param model for an unknown model", async () => {
+    const res = await post({ ...ok, model: "gpt-4o" });
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).toMatchObject({
+      error: { type: "invalid_request", param: "model" },
+    });
+    expect(res.json<{ error: { message: string } }>().error.message).toContain(
+      'unknown model "gpt-4o"',
+    );
+  });
+
+  it("accepts an exact model id as well as an alias", async () => {
+    expect((await post({ ...ok, model: "groq/openai/gpt-oss-20b" })).statusCode).toBe(501);
+  });
+
+  it("lists aliases and model ids in OpenAI's format", async () => {
+    app = buildServer({ config: realConfig });
+    const res = await app.inject({ method: "GET", url: "/v1/models" });
+    expect(res.statusCode).toBe(200);
+    const body = res.json<{ object: string; data: Record<string, unknown>[] }>();
+    expect(body.object).toBe("list");
+    expect(body.data.map((m) => m.id)).toEqual([
+      "fast",
+      "smart",
+      "local",
+      "groq/openai/gpt-oss-20b",
+      "gemini/gemini-3.1-flash-lite",
+      "ollama/qwen2.5-coder:7b",
+    ]);
+    expect(body.data[0]).toEqual({ id: "fast", object: "model", created: 0, owned_by: "groq" });
+  });
+});
+
 describe("server error handling", () => {
   it("returns an OpenAI-style 404 for an unknown route", async () => {
-    app = buildServer();
+    app = buildServer({ config: realConfig });
     const res = await app.inject({ method: "GET", url: "/v1/nope" });
     expect(res.statusCode).toBe(404);
     expect(res.json()).toEqual({
@@ -83,7 +118,7 @@ describe("server error handling", () => {
   });
 
   it("turns an unexpected crash into a generic 500 without leaking its detail", async () => {
-    app = buildServer();
+    app = buildServer({ config: realConfig });
     app.get("/boom", () => {
       throw new Error("secret detail: /home/x/.env");
     });

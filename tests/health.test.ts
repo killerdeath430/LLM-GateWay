@@ -1,8 +1,9 @@
 import { afterAll, describe, expect, it } from "vitest";
 import { buildServer } from "../src/server.js";
+import { realConfig } from "./helpers/config.js";
 
 describe("GET /health", () => {
-  const app = buildServer();
+  const app = buildServer({ config: realConfig });
   afterAll(() => app.close());
 
   it("returns 200 with status ok", async () => {

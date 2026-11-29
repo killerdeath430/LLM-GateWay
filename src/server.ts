@@ -1,15 +1,24 @@
 import Fastify, { type FastifyError, type FastifyInstance } from "fastify";
+import type { GatewayConfig } from "./config/models.js";
 import { errorResponseBody, isGatewayError } from "./core/errors.js";
 import { registerChatCompletions } from "./routes/chat-completions.js";
+import { registerModels } from "./routes/models.js";
+
+export interface ServerOptions {
+  /** Validated config/models.yaml (src/index.ts loads it; tests pass their own). */
+  config: GatewayConfig;
+  logger?: boolean;
+}
 
 /**
  * Builds the Fastify app without starting to listen.
  *
  * Why a factory: tests call buildServer() and use app.inject() to send in-process
  * requests (no open port, no network), and src/index.ts calls it to run the real server.
- * Later units register more routes (/v1/models) and the auth hook here.
+ * Everything it depends on (config now; adapters in 1.4b) is passed in, so tests can supply
+ * their own without files or network. The auth hook (1.5) is registered here too.
  */
-export function buildServer(opts: { logger?: boolean } = {}): FastifyInstance {
+export function buildServer(opts: ServerOptions): FastifyInstance {
   const app = Fastify({ logger: opts.logger ?? false });
 
   // The API is JSON only. Fastify also parses text/plain by default; removing that parser
@@ -19,7 +28,8 @@ export function buildServer(opts: { logger?: boolean } = {}): FastifyInstance {
   // Liveness only: says the process is up. It does not check providers or Postgres.
   app.get("/health", () => ({ status: "ok" }));
 
-  registerChatCompletions(app);
+  registerModels(app, opts.config);
+  registerChatCompletions(app, opts.config);
 
   /**
    * Every error leaves the gateway as an OpenAI-style body ({error:{message,type,code,param}}):

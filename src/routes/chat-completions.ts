@@ -1,18 +1,21 @@
 /**
  * POST /v1/chat/completions (OpenAI-compatible).
  *
- * Unit 1.2: validates the body (src/routes/chat-validation.ts). Invalid requests throw
- * GatewayError, which the server's error handler (src/server.ts) turns into a 400 with an
- * OpenAI-style body. A valid request gets a temporary 501: no provider is connected yet.
- * Units 1.3/1.4 replace that with alias resolution and the adapter call; 1.6 adds streaming.
+ * Flow so far: validate the body (src/routes/chat-validation.ts) -> resolve the alias or model
+ * id (src/config/models.ts). Invalid requests and unknown models throw GatewayError, which the
+ * server's error handler (src/server.ts) turns into a 400 with an OpenAI-style body.
+ * A valid request still gets a temporary 501 until Unit 1.4b calls the adapter; 1.6 adds
+ * streaming.
  */
 import type { FastifyInstance } from "fastify";
+import { type GatewayConfig, resolveModel } from "../config/models.js";
 import { validateChatBody } from "./chat-validation.js";
 
-export function registerChatCompletions(app: FastifyInstance): void {
+export function registerChatCompletions(app: FastifyInstance, cfg: GatewayConfig): void {
   app.post("/v1/chat/completions", async (req, reply) => {
-    validateChatBody(req.body);
-    // Temporary until Unit 1.3/1.4. Deliberately not a GatewayError type: it is not a failure
+    const body = validateChatBody(req.body);
+    resolveModel(cfg, body.model);
+    // Temporary until Unit 1.4b. Deliberately not a GatewayError type: it is not a failure
     // of the request or of a provider, and it must never reach request_logs.
     return reply.code(501).send({
       error: {
