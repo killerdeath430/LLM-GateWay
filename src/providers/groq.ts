@@ -31,7 +31,8 @@ function isObject(x: unknown): x is Record<string, unknown> {
 export function mapGroqFinish(reason: unknown): FinishReason {
   if (reason === "stop") return "stop";
   if (reason === "length") return "length";
-  return "other"; // e.g. content_filter, tool_calls
+  if (reason === "content_filter") return "content_filter";
+  return "other"; // e.g. tool_calls (never requested: tools are rejected at validation)
 }
 
 function parseUsage(u: unknown): Usage | null {

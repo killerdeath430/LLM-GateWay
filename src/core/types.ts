@@ -44,10 +44,10 @@ export interface ChatRequest {
 
 /**
  * Why generation ended. "length" = hit the token cap, which for reasoning models can mean an
- * empty visible answer (seen in the Unit 0.4 baseline). "other" covers provider-specific reasons
- * such as safety blocks; adapters keep the raw value in their own logs.
+ * empty visible answer (seen in the Unit 0.4 baseline). "content_filter" = the provider's
+ * safety system stopped the answer. "other" covers any remaining provider-specific reason.
  */
-export type FinishReason = "stop" | "length" | "other";
+export type FinishReason = "stop" | "length" | "content_filter" | "other";
 
 /**
  * Token counts as reported by the provider. Adapters return `usage: null` when the provider

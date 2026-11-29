@@ -144,12 +144,18 @@ describe("GeminiAdapter response normalization", () => {
     });
   });
 
-  it("maps SAFETY and other finish reasons to other, and missing usage to null", async () => {
+  it.each([
+    ["SAFETY", "content_filter"],
+    ["RECITATION", "content_filter"],
+    ["PROHIBITED_CONTENT", "content_filter"],
+    ["OTHER", "other"],
+    [undefined, "other"],
+  ])("maps finishReason %s to %s, and missing usage to null", async (reason, expected) => {
     mockFetch(() =>
-      jsonResponse(200, { candidates: [{ content: { parts: [] }, finishReason: "SAFETY" }] }),
+      jsonResponse(200, { candidates: [{ content: { parts: [] }, finishReason: reason }] }),
     );
     const res = await adapter.complete(req, signal());
-    expect([res.finishReason, res.usage]).toEqual(["other", null]);
+    expect([res.finishReason, res.usage]).toEqual([expected, null]);
   });
 
   it("maps a blocked prompt to invalid_request", async () => {

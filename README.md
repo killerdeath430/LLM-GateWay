@@ -2,14 +2,14 @@
 
 An OpenAI-compatible LLM gateway in front of Gemini, Groq and Ollama, with model-alias routing, client API keys, streaming, and per-request logging of tokens, latency and cost.
 
-> **Status: Phase 0 complete.** `GET /health`, the Postgres schema, a connectivity check, and a measured direct (no gateway) streaming latency baseline for all three providers. The gateway itself is Phase 1.
+> **Status: Phase 1 in progress (Units 1.1–1.4 done).** `POST /v1/chat/completions` (non-streaming) routes to Groq, Gemini or Ollama by alias, with OpenAI-format responses and errors, and `GET /v1/models` lists what can be used. Not yet: streaming (`stream: true` returns 501), client API keys, and request logging.
 
 ## Status
 
 | Phase | Scope                                                                                                    | State                               |
 | ----- | -------------------------------------------------------------------------------------------------------- | ----------------------------------- |
 | 0     | Setup, Postgres, connectivity, direct latency baseline                                                   | Done                                |
-| 1     | `/v1/chat/completions` (stream and non-stream), aliases, client keys, logging and cost, gateway overhead | Not started                         |
+| 1     | `/v1/chat/completions` (stream and non-stream), aliases, client keys, logging and cost, gateway overhead | In progress (1.1–1.4 done)          |
 | 2+    | Retries, failover, rate limiting, caching, evals, dashboards, deployment                                 | Future work, not in this engagement |
 
 ## Quick start
@@ -30,10 +30,28 @@ npm run dev             # http://127.0.0.1:8080/health
 | `npm run typecheck`        | Type-check src, tests and scripts                                   |
 | `npm run lint`             | ESLint plus a Prettier check                                        |
 | `npm test`                 | Vitest (never calls real providers)                                 |
+| `npm run test:live`        | Opt-in smoke test: one tiny real call per provider                  |
 | `npm run migrate`          | Apply pending SQL migrations                                        |
 | `npm run connectivity`     | One direct call to each provider (2 free-tier calls + local Ollama) |
 | `npm run baseline`         | Direct streaming latency baseline (303 calls, see Results)          |
 | `npm run baseline:summary` | p50/p95 tables from a baseline `.jsonl`                             |
+
+## Using the gateway
+
+With `npm run dev` running, send OpenAI-format requests. `model` is an alias or an exact `<provider>/<model>` id from [config/models.yaml](config/models.yaml):
+
+| Alias   | Provider and model                                       |
+| ------- | -------------------------------------------------------- |
+| `fast`  | Groq `openai/gpt-oss-20b`                                |
+| `smart` | Gemini `gemini-3.1-flash-lite` (the other hosted option) |
+| `local` | Ollama `qwen2.5-coder:7b` on this machine                |
+
+```bash
+curl http://127.0.0.1:8080/v1/models
+curl http://127.0.0.1:8080/v1/chat/completions -H "content-type: application/json"   -d '{"model": "fast", "messages": [{"role": "user", "content": "Reply with exactly: pong"}]}'
+```
+
+The response's `model` field names the provider and model that actually answered. Supported request fields: `model`, `messages` (system/user/assistant, text only), `temperature`, `top_p`, `max_tokens`, `stop`, `stream`. Any other field, including `tools`, returns 400 naming the field. Errors use OpenAI's `{"error": {...}}` shape, with these types: `invalid_request`, `auth_error`, `provider_rate_limited`, `provider_unavailable`, `provider_timeout`, `provider_bad_response`, `internal_error`.
 
 ## Providers
 

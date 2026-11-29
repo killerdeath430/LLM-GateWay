@@ -1,12 +1,14 @@
 import Fastify, { type FastifyError, type FastifyInstance } from "fastify";
 import type { GatewayConfig } from "./config/models.js";
 import { errorResponseBody, isGatewayError } from "./core/errors.js";
-import { registerChatCompletions } from "./routes/chat-completions.js";
+import { type AdapterRegistry, registerChatCompletions } from "./routes/chat-completions.js";
 import { registerModels } from "./routes/models.js";
 
 export interface ServerOptions {
   /** Validated config/models.yaml (src/index.ts loads it; tests pass their own). */
   config: GatewayConfig;
+  /** One adapter per provider used in the config (src/index.ts builds the real ones). */
+  adapters: AdapterRegistry;
   logger?: boolean;
 }
 
@@ -15,10 +17,17 @@ export interface ServerOptions {
  *
  * Why a factory: tests call buildServer() and use app.inject() to send in-process
  * requests (no open port, no network), and src/index.ts calls it to run the real server.
- * Everything it depends on (config now; adapters in 1.4b) is passed in, so tests can supply
- * their own without files or network. The auth hook (1.5) is registered here too.
+ * Everything it depends on (config, adapters) is passed in, so tests can supply fakes without
+ * files or network. The auth hook (1.5) is registered here too.
+ *
+ * Fails fast if the config routes to a provider that has no adapter.
  */
 export function buildServer(opts: ServerOptions): FastifyInstance {
+  for (const m of opts.config.models) {
+    if (!opts.adapters[m.provider]) {
+      throw new Error(`no adapter for provider "${m.provider}" (used by model ${m.id})`);
+    }
+  }
   const app = Fastify({ logger: opts.logger ?? false });
 
   // The API is JSON only. Fastify also parses text/plain by default; removing that parser
@@ -29,7 +38,7 @@ export function buildServer(opts: ServerOptions): FastifyInstance {
   app.get("/health", () => ({ status: "ok" }));
 
   registerModels(app, opts.config);
-  registerChatCompletions(app, opts.config);
+  registerChatCompletions(app, opts.config, opts.adapters);
 
   /**
    * Every error leaves the gateway as an OpenAI-style body ({error:{message,type,code,param}}):

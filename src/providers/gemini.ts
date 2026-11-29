@@ -9,7 +9,8 @@
  *                         maxOutputTokens, stopSequences (only the fields the client set)
  *   - answer           -> text of candidates[0].content.parts, skipping `thought: true` parts
  *                         (hidden reasoning) and ignoring `thoughtSignature` blobs
- *   - finishReason     -> STOP -> stop, MAX_TOKENS -> length, anything else -> other
+ *   - finishReason     -> STOP -> stop, MAX_TOKENS -> length, safety/recitation stops ->
+ *                         content_filter, anything else -> other
  *   - usage            -> input = promptTokenCount; output = candidatesTokenCount +
  *                         thoughtsTokenCount, so it counts reasoning like Groq does and matches
  *                         how Gemini bills; reasoning = thoughtsTokenCount
@@ -39,10 +40,21 @@ function isObject(x: unknown): x is Record<string, unknown> {
   return typeof x === "object" && x !== null && !Array.isArray(x);
 }
 
+/** Gemini finish reasons that mean "a safety or policy filter stopped the answer". */
+const GEMINI_FILTERED = new Set([
+  "SAFETY",
+  "RECITATION",
+  "BLOCKLIST",
+  "PROHIBITED_CONTENT",
+  "SPII",
+  "IMAGE_SAFETY",
+]);
+
 export function mapGeminiFinish(reason: unknown): FinishReason {
   if (reason === "STOP") return "stop";
   if (reason === "MAX_TOKENS") return "length";
-  return "other"; // SAFETY, RECITATION, BLOCKLIST, ... or missing
+  if (typeof reason === "string" && GEMINI_FILTERED.has(reason)) return "content_filter";
+  return "other"; // e.g. MALFORMED_FUNCTION_CALL, OTHER, or missing
 }
 
 /** Gemini reports a bad key as 400 + reason API_KEY_INVALID. Everything else: status table. */

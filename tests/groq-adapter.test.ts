@@ -109,7 +109,7 @@ describe("GroqAdapter.complete", () => {
     expect([res.content, res.finishReason]).toEqual(["", "length"]);
   });
 
-  it("maps other finish reasons to other, and missing usage to null", async () => {
+  it("maps content_filter through, other reasons to other, and missing usage to null", async () => {
     const body = {
       ...success,
       usage: undefined,
@@ -117,7 +117,11 @@ describe("GroqAdapter.complete", () => {
     };
     mockFetch(() => jsonResponse(200, body));
     const res = await adapter.complete(req, signal());
-    expect([res.finishReason, res.usage]).toEqual(["other", null]);
+    expect([res.finishReason, res.usage]).toEqual(["content_filter", null]);
+
+    const other = { ...success, choices: [{ ...success.choices[0], finish_reason: "tool_calls" }] };
+    mockFetch(() => jsonResponse(200, other));
+    expect((await adapter.complete(req, signal())).finishReason).toBe("other");
   });
 
   it.each([
