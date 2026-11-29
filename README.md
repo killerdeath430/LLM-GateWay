@@ -2,13 +2,13 @@
 
 An OpenAI-compatible LLM gateway in front of Gemini, Groq and Ollama, with model-alias routing, client API keys, streaming, and per-request logging of tokens, latency and cost.
 
-> **Status: Phase 0, Unit 0.3.** `GET /health`, the Postgres schema, and a direct connectivity check for all three providers exist so far.
+> **Status: Phase 0 complete.** `GET /health`, the Postgres schema, a connectivity check, and a measured direct (no gateway) streaming latency baseline for all three providers. The gateway itself is Phase 1.
 
 ## Status
 
 | Phase | Scope                                                                                                    | State                               |
 | ----- | -------------------------------------------------------------------------------------------------------- | ----------------------------------- |
-| 0     | Setup, Postgres, connectivity, direct latency baseline                                                   | In progress (0.1–0.3 done)          |
+| 0     | Setup, Postgres, connectivity, direct latency baseline                                                   | Done                                |
 | 1     | `/v1/chat/completions` (stream and non-stream), aliases, client keys, logging and cost, gateway overhead | Not started                         |
 | 2+    | Retries, failover, rate limiting, caching, evals, dashboards, deployment                                 | Future work, not in this engagement |
 
@@ -24,14 +24,16 @@ npm run migrate         # creates api_keys and request_logs; safe to re-run
 npm run dev             # http://127.0.0.1:8080/health
 ```
 
-| Script                 | What it does                                                        |
-| ---------------------- | ------------------------------------------------------------------- |
-| `npm run build`        | Compile `src/` to `dist/`                                           |
-| `npm run typecheck`    | Type-check src, tests and scripts                                   |
-| `npm run lint`         | ESLint plus a Prettier check                                        |
-| `npm test`             | Vitest (never calls real providers)                                 |
-| `npm run migrate`      | Apply pending SQL migrations                                        |
-| `npm run connectivity` | One direct call to each provider (2 free-tier calls + local Ollama) |
+| Script                     | What it does                                                        |
+| -------------------------- | ------------------------------------------------------------------- |
+| `npm run build`            | Compile `src/` to `dist/`                                           |
+| `npm run typecheck`        | Type-check src, tests and scripts                                   |
+| `npm run lint`             | ESLint plus a Prettier check                                        |
+| `npm test`                 | Vitest (never calls real providers)                                 |
+| `npm run migrate`          | Apply pending SQL migrations                                        |
+| `npm run connectivity`     | One direct call to each provider (2 free-tier calls + local Ollama) |
+| `npm run baseline`         | Direct streaming latency baseline (303 calls, see Results)          |
+| `npm run baseline:summary` | p50/p95 tables from a baseline `.jsonl`                             |
 
 ## Providers
 
@@ -43,7 +45,31 @@ npm run dev             # http://127.0.0.1:8080/health
 
 ## Results
 
-The direct vs gateway latency table (p50/p95 TTFB and total latency) will go here. Each number will list the command that produced it and link to its raw file in `results/`. Currently: TODO(measure).
+### Direct baseline (no gateway)
+
+Streaming calls straight to each provider: 20 frozen prompts ([data/baseline_prompts.json](data/baseline_prompts.json)) x 5 reps, temperature 0, all three providers interleaved with rotating order, after one warm-up call each. No retries.
+
+- Command: `npm run baseline` then `npm run baseline:summary`
+- Run: `direct-2026-11-28T12-55-14-557Z` (2026-11-28, git `af54dd9`), from one machine and network, single concurrency
+- Raw rows: [results/baseline_direct.jsonl](results/baseline_direct.jsonl) · run settings: [results/baseline_direct.meta.json](results/baseline_direct.meta.json) · full tables incl. per category: [results/baseline_direct.summary.md](results/baseline_direct.summary.md)
+
+| Provider (model)                   | OK / attempted | TTFB p50 | TTFB p95 | TTFT p50   | TTFT p95    | Total p50 | Total p95 |
+| ---------------------------------- | -------------- | -------- | -------- | ---------- | ----------- | --------- | --------- |
+| Gemini (`gemini-3.1-flash-lite`)   | 78 / 100       | 2403     | 51284    | 2403       | 51284       | 2587      | 51667     |
+| Groq (`openai/gpt-oss-20b`)        | 100 / 100      | 532      | 1289     | 693 (n=93) | 3684 (n=93) | 815       | 1789      |
+| Ollama (`qwen2.5-coder:7b`, local) | 100 / 100      | 265      | 1501     | 265        | 1501        | 9328      | 30543     |
+
+All times in ms, nearest-rank percentiles over successful calls only. TTFB = first response body byte; TTFT = first visible answer text (hidden reasoning excluded); Total = end of stream.
+
+What the numbers mean, plainly:
+
+- **Gemini was degraded during this run:** 22 of 100 calls failed (19x HTTP 503 "high demand", 2x 180 s timeout, 1x network error), and its p95 is dominated by very slow successful calls. It also delivers the answer almost all at once (median 191 ms from first byte to end of stream), so its TTFB and TTFT are the same. This is one run on one day; Gemini numbers in particular should not be read as typical.
+- **Groq's reasoning sometimes used the whole token budget:** 21 calls stopped at the 512-token cap (`finishReason: "length"`), and 7 of them (long prompts `l02` and `l06`) produced no visible answer at all, which is why TTFT has n=93. They are HTTP successes but not useful answers.
+- **Ollama runs on local hardware**, so its numbers are not comparable to the hosted providers. It sends nothing until the first token is ready, so its TTFB is its TTFT; long prompts are slow to read locally.
+
+### Gateway overhead
+
+The same prompts through the gateway, interleaved with direct calls (Phase 1, Unit 1.8). Currently: TODO(measure).
 
 ## Limitations
 
