@@ -16,10 +16,12 @@
     "format": "prettier --write .",
     "test": "vitest run",
     "test:live": "vitest run -c vitest.live.config.ts",
+    "test:db": "vitest run -c vitest.db.config.ts",
     "migrate": "node --env-file-if-exists=.env --import tsx scripts/migrate.ts",
     "connectivity": "node --env-file-if-exists=.env --import tsx scripts/connectivity.ts",
     "baseline": "node --env-file-if-exists=.env --import tsx scripts/baseline.ts",
-    "baseline:summary": "node --import tsx scripts/summarize-baseline.ts"
+    "baseline:summary": "node --import tsx scripts/summarize-baseline.ts",
+    "create-key": "node --env-file-if-exists=.env --import tsx scripts/create-key.ts"
   },
   "dependencies": {
     "fastify": "5.12.8",

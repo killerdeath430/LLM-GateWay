@@ -27,6 +27,7 @@
     "scripts",
     "vitest.config.ts",
     "vitest.live.config.ts",
+    "vitest.db.config.ts",
     "eslint.config.js"
   ]
 }
