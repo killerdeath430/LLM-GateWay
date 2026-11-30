@@ -178,15 +178,7 @@ describe("errors from the provider side", () => {
   });
 });
 
-describe("stream and startup checks", () => {
-  it("stream: true still returns the temporary 501 and calls no adapter", async () => {
-    const s = setup();
-    const res = await s.post({ model: "fast", messages: user, stream: true });
-    expect(res.statusCode).toBe(501);
-    expect(res.json()).toMatchObject({ error: { type: "not_implemented", param: "stream" } });
-    expect(s.groq.calls).toHaveLength(0);
-  });
-
+describe("startup checks", () => {
   it("buildServer refuses a config that routes to a provider with no adapter", () => {
     const { groq } = fakeAdapters();
     expect(() =>

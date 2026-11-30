@@ -2,14 +2,14 @@
 
 An OpenAI-compatible LLM gateway in front of Gemini, Groq and Ollama, with model-alias routing, client API keys, streaming, and per-request logging of tokens, latency and cost.
 
-> **Status: Phase 1 in progress (Units 1.1–1.5 done).** `POST /v1/chat/completions` (non-streaming) routes to Groq, Gemini or Ollama by alias, with OpenAI-format responses and errors. `GET /v1/models` lists what can be used. Every `/v1` request needs a gateway-issued API key. Not yet: streaming (`stream: true` returns 501) and request logging.
+> **Status: Phase 1 in progress (Units 1.1–1.6 done).** `POST /v1/chat/completions` routes to Groq, Gemini or Ollama by alias, streaming (OpenAI-format SSE ending with `data: [DONE]`) or not, with OpenAI-format responses and errors. `GET /v1/models` lists what can be used. Every `/v1` request needs a gateway-issued API key. Not yet: request logging and cost.
 
 ## Status
 
 | Phase | Scope                                                                                                    | State                               |
 | ----- | -------------------------------------------------------------------------------------------------------- | ----------------------------------- |
 | 0     | Setup, Postgres, connectivity, direct latency baseline                                                   | Done                                |
-| 1     | `/v1/chat/completions` (stream and non-stream), aliases, client keys, logging and cost, gateway overhead | In progress (1.1–1.5 done)          |
+| 1     | `/v1/chat/completions` (stream and non-stream), aliases, client keys, logging and cost, gateway overhead | In progress (1.1–1.6 done)          |
 | 2+    | Retries, failover, rate limiting, caching, evals, dashboards, deployment                                 | Future work, not in this engagement |
 
 ## Quick start
@@ -58,7 +58,15 @@ curl http://127.0.0.1:8080/v1/chat/completions \
   -H "Authorization: Bearer $GATEWAY_KEY" \
   -H "content-type: application/json" \
   -d '{"model": "fast", "messages": [{"role": "user", "content": "Reply with exactly: pong"}]}'
+
+# streaming: add "stream": true (and -N so curl prints events as they arrive)
+curl -N http://127.0.0.1:8080/v1/chat/completions \
+  -H "Authorization: Bearer $GATEWAY_KEY" \
+  -H "content-type: application/json" \
+  -d '{"model": "fast", "stream": true, "messages": [{"role": "user", "content": "Reply with exactly: pong"}]}'
 ```
+
+Streaming sends `chat.completion.chunk` events (`delta.role` first, then `delta.content` pieces, then `finish_reason`) and ends with `data: [DONE]`. If the provider fails before the first chunk, you get a normal JSON error with the right HTTP status. If it fails mid-stream, you get one `data: {"error": {...}}` event and **no** `[DONE]`, so a cut-off answer never looks complete. If the client disconnects, the gateway cancels the provider request.
 
 The response's `model` field names the provider and model that actually answered. Supported request fields: `model`, `messages` (system/user/assistant, text only), `temperature`, `top_p`, `max_tokens`, `stop`, `stream`. Any other field, including `tools`, returns 400 naming the field. Client keys are stored only as SHA-256 hashes (the raw key is shown once at creation); provider keys stay in environment variables and are scrubbed from every log line. Errors use OpenAI's `{"error": {...}}` shape, with these types: `invalid_request`, `auth_error`, `provider_rate_limited`, `provider_unavailable`, `provider_timeout`, `provider_bad_response`, `internal_error`.
 

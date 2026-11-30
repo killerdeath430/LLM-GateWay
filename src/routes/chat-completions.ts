@@ -1,18 +1,19 @@
 /**
  * POST /v1/chat/completions (OpenAI-compatible).
  *
- * Flow (non-streaming):
+ * Flow:
  *   validateChatBody (chat-validation.ts) -> resolveModel (src/config/models.ts)
- *   -> toChatRequest -> adapters[provider].complete(req, signal) -> toChatCompletion
- *   (openai-format.ts) -> 200 JSON.
+ *   -> toChatRequest ->
+ *      stream: false -> adapters[provider].complete(req, signal) -> toChatCompletion
+ *                       (openai-format.ts) -> 200 JSON
+ *      stream: true  -> adapters[provider].stream(req, signal) -> streamToClient (sse.ts)
+ *                       -> 200 text/event-stream ... data: [DONE]
  * Every failure is a GatewayError thrown along the way; the server's error handler
  * (src/server.ts) turns it into the right status and an OpenAI-style error body.
  *
  * The signal given to the adapter fires on either:
  *   - the provider's timeout from config/models.yaml -> adapter throws provider_timeout (504);
  *   - the client disconnecting -> the upstream request is cancelled, and nothing is answered.
- *
- * `stream: true` still gets a temporary 501 until Unit 1.6.
  */
 import type { EventEmitter } from "node:events";
 import type { FastifyInstance } from "fastify";
@@ -21,6 +22,7 @@ import type { ProviderAdapter } from "../core/adapter.js";
 import type { ProviderName } from "../core/types.js";
 import { validateChatBody } from "./chat-validation.js";
 import { toChatCompletion, toChatRequest } from "./openai-format.js";
+import { streamToClient } from "./sse.js";
 
 export type AdapterRegistry = Partial<Record<ProviderName, ProviderAdapter>>;
 
@@ -56,29 +58,38 @@ export function registerChatCompletions(
     const body = validateChatBody(req.body);
     const target = resolveModel(cfg, body.model);
 
-    if (body.stream) {
-      // Temporary until Unit 1.6. Deliberately not a GatewayError type: it is not a failure of
-      // the request or of a provider, and it must never reach request_logs.
-      return reply.code(501).send({
-        error: {
-          message: "stream: true is not supported yet; send stream: false",
-          type: "not_implemented",
-          code: "not_implemented",
-          param: "stream",
-        },
-      });
-    }
-
     const adapter = adapters[target.provider];
     if (!adapter) {
       // buildServer checks this at startup, so reaching here is a wiring bug.
       throw new Error(`no adapter registered for ${target.provider}`);
     }
-
+    const chatReq = toChatRequest(body, target);
     const upstream = upstreamSignal(reply.raw, target.timeoutMs);
+
+    if (body.stream) {
+      let gone = false;
+      try {
+        await streamToClient({
+          req,
+          reply,
+          chunks: adapter.stream(chatReq, upstream.signal)[Symbol.asyncIterator](),
+          target,
+          clientGone: upstream.clientGone,
+        });
+      } catch (err) {
+        // Only failures before the first chunk get here (later ones are sent in-band by
+        // streamToClient): answer them like a non-streaming error.
+        if (!upstream.clientGone()) throw err;
+        gone = true;
+      } finally {
+        upstream.done();
+      }
+      return gone ? reply.code(499).send() : reply;
+    }
+
     let result;
     try {
-      result = await adapter.complete(toChatRequest(body, target), upstream.signal);
+      result = await adapter.complete(chatReq, upstream.signal);
     } catch (err) {
       if (!upstream.clientGone()) throw err;
     } finally {
@@ -89,6 +100,7 @@ export function registerChatCompletions(
       // request", as nginx uses it) keeps this out of the 5xx counts; the write is a no-op.
       return reply.code(499).send();
     }
+    req.timing.ttfbMs = performance.now() - req.timing.startMs; // sent in one piece
     return toChatCompletion(result, target);
   });
 }

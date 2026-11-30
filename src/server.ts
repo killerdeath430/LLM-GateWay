@@ -6,6 +6,7 @@ import { errorResponseBody, isGatewayError } from "./core/errors.js";
 import { type LineSink, redactingStream } from "./logging/redact.js";
 import { type AdapterRegistry, registerChatCompletions } from "./routes/chat-completions.js";
 import { registerModels } from "./routes/models.js";
+import { registerTiming } from "./routes/timing.js";
 
 export interface ServerOptions {
   /** Validated config/models.yaml (src/index.ts loads it; tests pass their own). */
@@ -51,6 +52,9 @@ export function buildServer(opts: ServerOptions): FastifyInstance {
   // The API is JSON only. Fastify also parses text/plain by default; removing that parser
   // makes any non-JSON body a clear 415 instead of a confusing "body must be an object" 400.
   app.removeContentTypeParser("text/plain");
+
+  // Arrival time first, so TTFB and total include auth and validation (src/routes/timing.ts).
+  registerTiming(app);
 
   // Client API keys on every /v1/* route (src/auth/hook.ts). Registered before the routes.
   registerAuth(app, opts.keyStore);

@@ -1,6 +1,6 @@
 /**
  * Fake ProviderAdapters for server tests: no network. Each records the requests it received and
- * answers with whatever `behaviour` returns (a ChatResponse, or a thrown error).
+ * answers with whatever `behaviour` (complete) or `streamer` (stream) produces, or throws.
  */
 import type { ProviderAdapter } from "../../src/core/adapter.js";
 import { GatewayError } from "../../src/core/errors.js";
@@ -8,9 +8,24 @@ import type { ChatRequest, ChatResponse, ProviderName, StreamChunk } from "../..
 import type { AdapterRegistry } from "../../src/routes/chat-completions.js";
 
 export type Behaviour = (req: ChatRequest, signal: AbortSignal) => Promise<ChatResponse>;
+export type Streamer = (req: ChatRequest, signal: AbortSignal) => AsyncIterable<StreamChunk>;
+
+/** Default stream: "ok from <provider>" in two pieces, then done. */
+export const okStream: Streamer = async function* (req) {
+  await Promise.resolve();
+  yield { type: "delta", text: "ok from " };
+  yield { type: "delta", text: req.provider };
+  yield {
+    type: "done",
+    model: req.providerModel,
+    finishReason: "stop",
+    usage: { inputTokens: 10, outputTokens: 5, reasoningTokens: null },
+  };
+};
 
 export class FakeAdapter implements ProviderAdapter {
   readonly calls: ChatRequest[] = [];
+  public streamer: Streamer = okStream;
   constructor(
     readonly provider: ProviderName,
     public behaviour: Behaviour,
@@ -21,10 +36,9 @@ export class FakeAdapter implements ProviderAdapter {
     return this.behaviour(req, signal);
   }
 
-  // eslint-disable-next-line require-yield -- the server never streams before Unit 1.6
-  async *stream(): AsyncGenerator<StreamChunk> {
-    await Promise.resolve();
-    throw new GatewayError("internal_error", "fake adapter does not stream");
+  async *stream(req: ChatRequest, signal: AbortSignal): AsyncGenerator<StreamChunk> {
+    this.calls.push(req);
+    yield* this.streamer(req, signal);
   }
 }
 
