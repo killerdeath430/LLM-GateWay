@@ -13,6 +13,7 @@ import { toOpenAIFinish } from "../src/routes/openai-format.js";
 import { buildServer } from "../src/server.js";
 import { realConfig } from "./helpers/config.js";
 import { answer, fakeAdapters, hang } from "./helpers/fake-adapters.js";
+import { testAuth } from "./helpers/key-store.js";
 
 let app: FastifyInstance | undefined;
 afterEach(async () => {
@@ -24,12 +25,13 @@ const user = [{ role: "user", content: "hi" }];
 
 function setup(config = realConfig) {
   const fakes = fakeAdapters();
-  app = buildServer({ config, adapters: fakes.adapters });
+  const auth = testAuth();
+  app = buildServer({ config, adapters: fakes.adapters, keyStore: auth.keyStore });
   const post = (body: object) =>
     (app as FastifyInstance).inject({
       method: "POST",
       url: "/v1/chat/completions",
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", ...auth.headers },
       payload: JSON.stringify(body),
     });
   return { ...fakes, post };
@@ -187,9 +189,9 @@ describe("stream and startup checks", () => {
 
   it("buildServer refuses a config that routes to a provider with no adapter", () => {
     const { groq } = fakeAdapters();
-    expect(() => buildServer({ config: realConfig, adapters: { groq } })).toThrow(
-      /no adapter for provider "gemini"/,
-    );
+    expect(() =>
+      buildServer({ config: realConfig, adapters: { groq }, keyStore: testAuth().keyStore }),
+    ).toThrow(/no adapter for provider "gemini"/);
   });
 });
 

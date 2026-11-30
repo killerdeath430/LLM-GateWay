@@ -4,19 +4,23 @@ import type { FastifyInstance } from "fastify";
 import { buildServer } from "../src/server.js";
 import { realConfig } from "./helpers/config.js";
 import { fakeAdapters } from "./helpers/fake-adapters.js";
+import { testAuth } from "./helpers/key-store.js";
 
 let app: FastifyInstance | undefined;
+const auth = testAuth();
+const server = () =>
+  buildServer({ config: realConfig, adapters: fakeAdapters().adapters, keyStore: auth.keyStore });
 afterEach(async () => {
   await app?.close();
   app = undefined;
 });
 
 function post(payload: string | object, headers: Record<string, string> = {}) {
-  app ??= buildServer({ config: realConfig, adapters: fakeAdapters().adapters });
+  app ??= server();
   return app.inject({
     method: "POST",
     url: "/v1/chat/completions",
-    headers: { "content-type": "application/json", ...headers },
+    headers: { "content-type": "application/json", ...auth.headers, ...headers },
     payload: typeof payload === "string" ? payload : JSON.stringify(payload),
   });
 }
@@ -62,8 +66,12 @@ describe("POST /v1/chat/completions", () => {
   });
 
   it("returns 400 when the body is missing", async () => {
-    app = buildServer({ config: realConfig, adapters: fakeAdapters().adapters });
-    const res = await app.inject({ method: "POST", url: "/v1/chat/completions" });
+    app = server();
+    const res = await app.inject({
+      method: "POST",
+      url: "/v1/chat/completions",
+      headers: auth.headers,
+    });
     expect(res.statusCode).toBe(400);
     expect(res.json()).toMatchObject({ error: { type: "invalid_request" } });
   });
@@ -86,8 +94,8 @@ describe("model resolution and GET /v1/models", () => {
   });
 
   it("lists aliases and model ids in OpenAI's format", async () => {
-    app = buildServer({ config: realConfig, adapters: fakeAdapters().adapters });
-    const res = await app.inject({ method: "GET", url: "/v1/models" });
+    app = server();
+    const res = await app.inject({ method: "GET", url: "/v1/models", headers: auth.headers });
     expect(res.statusCode).toBe(200);
     const body = res.json<{ object: string; data: Record<string, unknown>[] }>();
     expect(body.object).toBe("list");
@@ -105,8 +113,8 @@ describe("model resolution and GET /v1/models", () => {
 
 describe("server error handling", () => {
   it("returns an OpenAI-style 404 for an unknown route", async () => {
-    app = buildServer({ config: realConfig, adapters: fakeAdapters().adapters });
-    const res = await app.inject({ method: "GET", url: "/v1/nope" });
+    app = server();
+    const res = await app.inject({ method: "GET", url: "/v1/nope", headers: auth.headers });
     expect(res.statusCode).toBe(404);
     expect(res.json()).toEqual({
       error: {
@@ -119,7 +127,7 @@ describe("server error handling", () => {
   });
 
   it("turns an unexpected crash into a generic 500 without leaking its detail", async () => {
-    app = buildServer({ config: realConfig, adapters: fakeAdapters().adapters });
+    app = server();
     app.get("/boom", () => {
       throw new Error("secret detail: /home/x/.env");
     });

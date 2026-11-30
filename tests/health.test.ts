@@ -2,9 +2,14 @@ import { afterAll, describe, expect, it } from "vitest";
 import { buildServer } from "../src/server.js";
 import { realConfig } from "./helpers/config.js";
 import { fakeAdapters } from "./helpers/fake-adapters.js";
+import { testAuth } from "./helpers/key-store.js";
 
 describe("GET /health", () => {
-  const app = buildServer({ config: realConfig, adapters: fakeAdapters().adapters });
+  const app = buildServer({
+    config: realConfig,
+    adapters: fakeAdapters().adapters,
+    keyStore: testAuth().keyStore,
+  });
   afterAll(() => app.close());
 
   it("returns 200 with status ok", async () => {

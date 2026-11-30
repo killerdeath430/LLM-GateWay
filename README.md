@@ -2,14 +2,14 @@
 
 An OpenAI-compatible LLM gateway in front of Gemini, Groq and Ollama, with model-alias routing, client API keys, streaming, and per-request logging of tokens, latency and cost.
 
-> **Status: Phase 1 in progress (Units 1.1–1.4 done).** `POST /v1/chat/completions` (non-streaming) routes to Groq, Gemini or Ollama by alias, with OpenAI-format responses and errors, and `GET /v1/models` lists what can be used. Not yet: streaming (`stream: true` returns 501), client API keys, and request logging.
+> **Status: Phase 1 in progress (Units 1.1–1.5 done).** `POST /v1/chat/completions` (non-streaming) routes to Groq, Gemini or Ollama by alias, with OpenAI-format responses and errors. `GET /v1/models` lists what can be used. Every `/v1` request needs a gateway-issued API key. Not yet: streaming (`stream: true` returns 501) and request logging.
 
 ## Status
 
 | Phase | Scope                                                                                                    | State                               |
 | ----- | -------------------------------------------------------------------------------------------------------- | ----------------------------------- |
 | 0     | Setup, Postgres, connectivity, direct latency baseline                                                   | Done                                |
-| 1     | `/v1/chat/completions` (stream and non-stream), aliases, client keys, logging and cost, gateway overhead | In progress (1.1–1.4 done)          |
+| 1     | `/v1/chat/completions` (stream and non-stream), aliases, client keys, logging and cost, gateway overhead | In progress (1.1–1.5 done)          |
 | 2+    | Retries, failover, rate limiting, caching, evals, dashboards, deployment                                 | Future work, not in this engagement |
 
 ## Quick start
@@ -21,6 +21,7 @@ npm ci
 cp .env.example .env    # fill in provider keys (never commit .env)
 docker compose up -d    # Postgres on 127.0.0.1:5433
 npm run migrate         # creates api_keys and request_logs; safe to re-run
+npm run create-key -- --name "my laptop"   # prints a gw_... key once: save it
 npm run dev             # http://127.0.0.1:8080/health
 ```
 
@@ -31,6 +32,8 @@ npm run dev             # http://127.0.0.1:8080/health
 | `npm run lint`             | ESLint plus a Prettier check                                        |
 | `npm test`                 | Vitest (never calls real providers)                                 |
 | `npm run test:live`        | Opt-in smoke test: one tiny real call per provider                  |
+| `npm run test:db`          | Tests against the local Postgres (needs `docker compose up -d`)     |
+| `npm run create-key`       | Create a client API key (`-- --name "label"`), shown once           |
 | `npm run migrate`          | Apply pending SQL migrations                                        |
 | `npm run connectivity`     | One direct call to each provider (2 free-tier calls + local Ollama) |
 | `npm run baseline`         | Direct streaming latency baseline (303 calls, see Results)          |
@@ -38,7 +41,7 @@ npm run dev             # http://127.0.0.1:8080/health
 
 ## Using the gateway
 
-With `npm run dev` running, send OpenAI-format requests. `model` is an alias or an exact `<provider>/<model>` id from [config/models.yaml](config/models.yaml):
+With `npm run dev` running, send OpenAI-format requests with your key as `Authorization: Bearer <key>` (what OpenAI SDKs send as `apiKey`). A missing, wrong or revoked key gets 401; `/health` needs no key. `model` is an alias or an exact `<provider>/<model>` id from [config/models.yaml](config/models.yaml):
 
 | Alias   | Provider and model                                       |
 | ------- | -------------------------------------------------------- |
@@ -47,11 +50,17 @@ With `npm run dev` running, send OpenAI-format requests. `model` is an alias or 
 | `local` | Ollama `qwen2.5-coder:7b` on this machine                |
 
 ```bash
-curl http://127.0.0.1:8080/v1/models
-curl http://127.0.0.1:8080/v1/chat/completions -H "content-type: application/json"   -d '{"model": "fast", "messages": [{"role": "user", "content": "Reply with exactly: pong"}]}'
+export GATEWAY_KEY=gw_...   # from npm run create-key
+
+curl http://127.0.0.1:8080/v1/models -H "Authorization: Bearer $GATEWAY_KEY"
+
+curl http://127.0.0.1:8080/v1/chat/completions \
+  -H "Authorization: Bearer $GATEWAY_KEY" \
+  -H "content-type: application/json" \
+  -d '{"model": "fast", "messages": [{"role": "user", "content": "Reply with exactly: pong"}]}'
 ```
 
-The response's `model` field names the provider and model that actually answered. Supported request fields: `model`, `messages` (system/user/assistant, text only), `temperature`, `top_p`, `max_tokens`, `stop`, `stream`. Any other field, including `tools`, returns 400 naming the field. Errors use OpenAI's `{"error": {...}}` shape, with these types: `invalid_request`, `auth_error`, `provider_rate_limited`, `provider_unavailable`, `provider_timeout`, `provider_bad_response`, `internal_error`.
+The response's `model` field names the provider and model that actually answered. Supported request fields: `model`, `messages` (system/user/assistant, text only), `temperature`, `top_p`, `max_tokens`, `stop`, `stream`. Any other field, including `tools`, returns 400 naming the field. Client keys are stored only as SHA-256 hashes (the raw key is shown once at creation); provider keys stay in environment variables and are scrubbed from every log line. Errors use OpenAI's `{"error": {...}}` shape, with these types: `invalid_request`, `auth_error`, `provider_rate_limited`, `provider_unavailable`, `provider_timeout`, `provider_bad_response`, `internal_error`.
 
 ## Providers
 

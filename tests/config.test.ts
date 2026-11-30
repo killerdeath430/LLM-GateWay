@@ -187,4 +187,28 @@ describe("server startup", () => {
     expect(result.stderr).toContain("invalid model config:");
     expect(result.stderr).toContain('models[0].provider: unknown provider "openai"');
   }, 40_000);
+
+  it("exits 1 with a clear line when Postgres is unreachable, without printing the password", async () => {
+    const result = await new Promise<{ code: number | null; stderr: string }>((resolve) => {
+      execFile(
+        process.execPath,
+        ["--import", "tsx", "src/index.ts"],
+        {
+          env: {
+            ...process.env,
+            MODELS_CONFIG: CONFIG_PATH,
+            DATABASE_URL: "postgres://gateway:SuperSecretPw9@127.0.0.1:1/gateway",
+            PORT: "0",
+          },
+          timeout: 30_000,
+        },
+        (err, _stdout, stderr) => {
+          resolve({ code: err ? (typeof err.code === "number" ? err.code : null) : 0, stderr });
+        },
+      );
+    });
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("database not ready: cannot reach Postgres at 127.0.0.1:1");
+    expect(result.stderr).not.toContain("SuperSecretPw9");
+  }, 40_000);
 });
