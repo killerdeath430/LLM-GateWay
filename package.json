@@ -21,7 +21,9 @@
     "connectivity": "node --env-file-if-exists=.env --import tsx scripts/connectivity.ts",
     "baseline": "node --env-file-if-exists=.env --import tsx scripts/baseline.ts",
     "baseline:summary": "node --import tsx scripts/summarize-baseline.ts",
-    "create-key": "node --env-file-if-exists=.env --import tsx scripts/create-key.ts"
+    "create-key": "node --env-file-if-exists=.env --import tsx scripts/create-key.ts",
+    "overhead": "node --env-file-if-exists=.env --import tsx scripts/overhead.ts",
+    "overhead:summary": "node --import tsx scripts/summarize-overhead.ts"
   },
   "dependencies": {
     "fastify": "5.12.8",

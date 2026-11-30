@@ -87,3 +87,45 @@ export class Pacer {
     this.nextAllowed.set(provider, Math.max(this.nextAllowed.get(provider) ?? 0, until));
   }
 }
+
+// --- Unit 1.8: direct vs gateway pairs ------------------------------------------------------
+
+export type Side = "direct" | "gateway";
+
+export interface PairEntry extends PlanEntry {
+  side: Side;
+  /** Pairs a direct call with its gateway twin (same rep, prompt, provider); null for warm-ups. */
+  pair: number | null;
+}
+
+/**
+ * The 0.4 schedule, with every entry turned into a back-to-back direct + gateway pair.
+ *   - Warm-ups: one per provider per side (6 with 3 providers), excluded from all stats.
+ *   - Order inside a pair alternates from one pair to the next, so neither side is always
+ *     first: being first could favour or penalise it (connection reuse, provider caching).
+ *   - Deterministic: a rerun issues the same sequence.
+ * 20 prompts x 5 reps x 3 providers -> 6 warm-ups + 600 measured calls (300 pairs).
+ */
+export function buildPairSchedule(
+  promptIds: readonly string[],
+  reps: number,
+  providers: readonly Provider[],
+): PairEntry[] {
+  const base = buildSchedule(promptIds, reps, providers);
+  const out: PairEntry[] = [];
+  const push = (e: PlanEntry, side: Side, pair: number | null) => {
+    out.push({ ...e, seq: out.length, side, pair });
+  };
+  let pair = 0;
+  for (const e of base) {
+    if (e.warmup) {
+      push(e, "direct", null);
+      push(e, "gateway", null);
+      continue;
+    }
+    const sides: Side[] = pair % 2 === 0 ? ["direct", "gateway"] : ["gateway", "direct"];
+    for (const side of sides) push(e, side, pair);
+    pair++;
+  }
+  return out;
+}
