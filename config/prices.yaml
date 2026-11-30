@@ -1,0 +1,33 @@
+# Price table for cost_usd in request_logs. Loaded and strictly validated at startup by
+# src/config/prices.ts: every model in config/models.yaml needs exactly one entry here.
+#
+# Prices are USD per 1,000,000 tokens at each provider's PAID standard tier (not batch, not
+# cached input), copied from the official page named in `source` on the `checked` date.
+#
+# This project runs on free tiers, so the real bill is $0. cost_usd therefore means "what the
+# same traffic would cost at paid standard-tier prices", which is the number that matters when
+# comparing providers or planning for production.
+#
+# Output prices apply to all output tokens, including hidden reasoning/thinking tokens: Groq and
+# Gemini both bill those as output, and the adapters count them in output_tokens.
+
+version: 1
+
+prices:
+  groq/openai/gpt-oss-20b:
+    input_per_million: 0.075
+    output_per_million: 0.30
+    source: https://console.groq.com/docs/model/openai/gpt-oss-20b
+    checked: "2026-11-30"
+
+  gemini/gemini-3.1-flash-lite:
+    input_per_million: 0.25 # text / image / video input (audio input is priced higher)
+    output_per_million: 1.50 # "Output price (including thinking tokens)"
+    source: https://ai.google.dev/gemini-api/docs/pricing
+    checked: "2026-11-30"
+
+  ollama/qwen2.5-coder:7b:
+    input_per_million: 0 # runs locally: no per-token charge
+    output_per_million: 0
+    source: local model, no provider charge
+    checked: "2026-11-30"
