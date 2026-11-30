@@ -2,14 +2,14 @@
 
 An OpenAI-compatible LLM gateway in front of Gemini, Groq and Ollama, with model-alias routing, client API keys, streaming, and per-request logging of tokens, latency and cost.
 
-> **Status: Phase 1 in progress (Units 1.1–1.6 done).** `POST /v1/chat/completions` routes to Groq, Gemini or Ollama by alias, streaming (OpenAI-format SSE ending with `data: [DONE]`) or not, with OpenAI-format responses and errors. `GET /v1/models` lists what can be used. Every `/v1` request needs a gateway-issued API key. Not yet: request logging and cost.
+> **Status: Phase 1 in progress (Units 1.1–1.6 done).** `POST /v1/chat/completions` routes to Groq, Gemini or Ollama by alias, streaming (OpenAI-format SSE ending with `data: [DONE]`) or not, with OpenAI-format responses and errors. `GET /v1/models` lists what can be used. Every `/v1` request needs a gateway-issued API key. Every chat request is logged to Postgres with tokens, latency and cost. Not yet: the gateway-overhead measurement and the OpenAI SDK client.
 
 ## Status
 
 | Phase | Scope                                                                                                    | State                               |
 | ----- | -------------------------------------------------------------------------------------------------------- | ----------------------------------- |
 | 0     | Setup, Postgres, connectivity, direct latency baseline                                                   | Done                                |
-| 1     | `/v1/chat/completions` (stream and non-stream), aliases, client keys, logging and cost, gateway overhead | In progress (1.1–1.6 done)          |
+| 1     | `/v1/chat/completions` (stream and non-stream), aliases, client keys, logging and cost, gateway overhead | In progress (1.1–1.7 done)          |
 | 2+    | Retries, failover, rate limiting, caching, evals, dashboards, deployment                                 | Future work, not in this engagement |
 
 ## Quick start
@@ -69,6 +69,21 @@ curl -N http://127.0.0.1:8080/v1/chat/completions \
 Streaming sends `chat.completion.chunk` events (`delta.role` first, then `delta.content` pieces, then `finish_reason`) and ends with `data: [DONE]`. If the provider fails before the first chunk, you get a normal JSON error with the right HTTP status. If it fails mid-stream, you get one `data: {"error": {...}}` event and **no** `[DONE]`, so a cut-off answer never looks complete. If the client disconnects, the gateway cancels the provider request.
 
 The response's `model` field names the provider and model that actually answered. Supported request fields: `model`, `messages` (system/user/assistant, text only), `temperature`, `top_p`, `max_tokens`, `stop`, `stream`. Any other field, including `tools`, returns 400 naming the field. Client keys are stored only as SHA-256 hashes (the raw key is shown once at creation); provider keys stay in environment variables and are scrubbed from every log line. Errors use OpenAI's `{"error": {...}}` shape, with these types: `invalid_request`, `auth_error`, `provider_rate_limited`, `provider_unavailable`, `provider_timeout`, `provider_bad_response`, `internal_error`.
+
+## Request logging and cost
+
+Every `POST /v1/chat/completions`, including rejected ones (400, 401), becomes one row in the Postgres `request_logs` table:
+
+- **identity and routing:** request id (also returned as the `x-request-id` header), API key id, requested model, provider, answering model, stream flag;
+- **outcome:** status and error type;
+- **usage and timing:** input and output tokens, time to first byte, total latency, gateway overhead (total minus time waiting on the provider);
+- **cost and prompt:** the cost, and a SHA-256 hash of the prompt.
+
+Prompt and answer text are never stored.
+
+- **Tokens** come from the provider. If a provider reports none, they are estimated at about 4 characters per token and marked `token_source = estimated`. On errors they are left NULL (unknown), not 0.
+- **Cost** comes from [config/prices.yaml](config/prices.yaml), which records each price's source URL and the date it was checked. It is computed exactly, in integer units, not floating point. This project runs on free tiers, so the real bill is $0. **`cost_usd` is what the same traffic would cost at paid standard-tier prices.** Ollama is 0.
+- **Logging never slows or breaks a response.** Rows are written in the background. If Postgres is down, requests still succeed: client keys are cached briefly, and failed log writes are counted in `GET /health` (`log_writes.failed`), never retried. A key checked within the last 60 s needs no database lookup. During an outage, a key checked within the last hour keeps working. The trade-off: a revoked key can keep working for up to 60 s, or up to an hour during an outage.
 
 ## Providers
 

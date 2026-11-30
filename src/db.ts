@@ -12,11 +12,37 @@ export class DatabaseSetupError extends Error {
   override name = "DatabaseSetupError";
 }
 
-export function createPool(url: string | undefined): pg.Pool {
+export interface PoolOptions {
+  /**
+   * Called when an IDLE pooled connection fails, e.g. Postgres restarts or shuts down and
+   * terminates it ("terminating connection due to administrator command"). The pool discards
+   * that connection and opens a new one on the next query.
+   */
+  onIdleError?: (err: Error) => void;
+  /** Shows up in pg_stat_activity; lets tests find this pool's connections. */
+  applicationName?: string;
+}
+
+export function createPool(url: string | undefined, opts: PoolOptions = {}): pg.Pool {
   if (!url) {
     throw new DatabaseSetupError("DATABASE_URL is not set (see .env.example)");
   }
-  return new pg.Pool({ connectionString: url, max: 10 });
+  // Bounded waits: if Postgres hangs instead of refusing, a key lookup or log write gives up
+  // after 5 s rather than piling up (auth then serves cached keys; the log write is counted).
+  const pool = new pg.Pool({
+    connectionString: url,
+    max: 10,
+    connectionTimeoutMillis: 5_000,
+    query_timeout: 5_000,
+    application_name: opts.applicationName ?? "llm-gateway",
+  });
+  // REQUIRED, not optional: pg reports a failed idle connection as an 'error' event on the
+  // pool, and a Node 'error' event without a listener crashes the process. Found by the
+  // Unit 1.7 outage drill: stopping Postgres killed the gateway until this listener existed.
+  pool.on("error", (err) => {
+    opts.onIdleError?.(err);
+  });
+  return pool;
 }
 
 function where(url: string | undefined): string {

@@ -27,6 +27,7 @@ import type { FastifyReply, FastifyRequest } from "fastify";
 import type { ResolvedModel } from "../config/models.js";
 import { errorResponseBody, isGatewayError } from "../core/errors.js";
 import type { StreamChunk } from "../core/types.js";
+import { finishRecord } from "../logging/request-hooks.js";
 import { toOpenAIFinish } from "./openai-format.js";
 
 export interface ChunkFrame {
@@ -78,6 +79,7 @@ export async function streamToClient(opts: {
   reply.hijack();
   const raw = reply.raw;
   raw.writeHead(200, {
+    ...(reply.getHeaders() as Record<string, string>), // e.g. x-request-id set by earlier hooks
     "content-type": "text/event-stream; charset=utf-8",
     "cache-control": "no-cache",
     connection: "keep-alive",
@@ -93,6 +95,7 @@ export async function streamToClient(opts: {
   };
   const timing = req.timing;
   let finish: StreamChunk | undefined;
+  let gone = false;
 
   try {
     let chunk: StreamChunk = first.value;
@@ -118,8 +121,10 @@ export async function streamToClient(opts: {
     await send(raw, "[DONE]");
   } catch (err) {
     if (clientGone()) {
+      gone = true;
       req.log.info({ provider: target.provider }, "client disconnected mid-stream");
     } else {
+      if (req.record) req.record.errorType = isGatewayError(err) ? err.type : "internal_error";
       // (3) In-band error, then close without [DONE].
       const body = isGatewayError(err)
         ? err.toResponseBody()
@@ -130,6 +135,9 @@ export async function streamToClient(opts: {
   } finally {
     timing.totalMs = performance.now() - timing.startMs;
     if (!raw.destroyed) raw.end();
+    // Hijacked replies may skip onResponse, so the request log is finished here. The status is
+    // what the client got: 200 (headers were sent), or 499 if it hung up.
+    finishRecord(req, gone ? 499 : 200);
     req.log.info(
       {
         provider: target.provider,

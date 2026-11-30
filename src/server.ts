@@ -1,9 +1,11 @@
+import { randomUUID } from "node:crypto";
 import Fastify, { type FastifyError, type FastifyInstance } from "fastify";
 import { registerAuth } from "./auth/hook.js";
 import type { KeyStore } from "./auth/key-store.js";
 import type { GatewayConfig } from "./config/models.js";
 import { errorResponseBody, isGatewayError } from "./core/errors.js";
 import { type LineSink, redactingStream } from "./logging/redact.js";
+import { registerRequestLog, type RequestLogOptions } from "./logging/request-hooks.js";
 import { type AdapterRegistry, registerChatCompletions } from "./routes/chat-completions.js";
 import { registerModels } from "./routes/models.js";
 import { registerTiming } from "./routes/timing.js";
@@ -20,6 +22,8 @@ export interface ServerOptions {
    * and of anything key-shaped before reaching `destination` (src/logging/redact.ts).
    */
   logging?: { destination: LineSink; secrets: readonly (string | undefined)[]; level?: string };
+  /** request_logs rows: background writer + price table. Off when absent (most tests). */
+  requestLog?: RequestLogOptions;
 }
 
 /**
@@ -47,6 +51,9 @@ export function buildServer(opts: ServerOptions): FastifyInstance {
           redact: ["req.headers.authorization", "headers.authorization"],
         }
       : false,
+    // UUID request ids: the same id is the request_logs primary key, the x-request-id header,
+    // and the reqId on every server log line, so one request can be traced across all three.
+    genReqId: () => randomUUID(),
   });
 
   // The API is JSON only. Fastify also parses text/plain by default; removing that parser
@@ -56,11 +63,19 @@ export function buildServer(opts: ServerOptions): FastifyInstance {
   // Arrival time first, so TTFB and total include auth and validation (src/routes/timing.ts).
   registerTiming(app);
 
+  // request_logs rows for POST /v1/chat/completions. Before auth, so 401s are logged too.
+  registerRequestLog(app, opts.requestLog);
+
   // Client API keys on every /v1/* route (src/auth/hook.ts). Registered before the routes.
   registerAuth(app, opts.keyStore);
 
   // Liveness only: says the process is up. It does not check providers or Postgres. No auth.
-  app.get("/health", () => ({ status: "ok" }));
+  // With request logging on, it also reports the log writer's counters: that is where failed
+  // log writes are counted (e.g. while Postgres is down).
+  const writer = opts.requestLog?.writer;
+  app.get("/health", () =>
+    writer ? { status: "ok", log_writes: writer.stats() } : { status: "ok" },
+  );
 
   registerModels(app, opts.config);
   registerChatCompletions(app, opts.config, opts.adapters);
@@ -76,12 +91,15 @@ export function buildServer(opts: ServerOptions): FastifyInstance {
    */
   app.setErrorHandler((err: FastifyError, req, reply) => {
     if (isGatewayError(err)) {
+      if (req.record) req.record.errorType = err.type;
       return reply.code(err.httpStatus).send(err.toResponseBody());
     }
     const status = err.statusCode;
     if (status !== undefined && status >= 400 && status < 500) {
+      if (req.record) req.record.errorType = "invalid_request";
       return reply.code(status).send(errorResponseBody("invalid_request", err.message));
     }
+    if (req.record) req.record.errorType = "internal_error";
     req.log.error({ err }, "unhandled error");
     return reply.code(500).send(errorResponseBody("internal_error", "internal server error"));
   });
