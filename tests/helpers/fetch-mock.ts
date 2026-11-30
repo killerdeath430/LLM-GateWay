@@ -3,6 +3,7 @@
  * recorded, and `respond` decides the reply. Remember vi.unstubAllGlobals() in afterEach.
  */
 import { vi } from "vitest";
+import { bodyStream, type Part } from "./streams.js";
 
 export interface Captured {
   url: string;
@@ -46,3 +47,13 @@ export function hangUntilAbort(signal: AbortSignal): Promise<never> {
     });
   });
 }
+
+/**
+ * A 2xx response whose body arrives in `parts` (strings, {delay}, {hang}), erroring with the
+ * abort reason if `signal` fires: like a real streaming fetch.
+ */
+export const streamingResponse = (parts: Part[], signal: AbortSignal, status = 200): Response =>
+  new Response(bodyStream(parts, signal), { status });
+
+/** Splits text into 1-character parts: the worst case for line and event boundaries. */
+export const charByChar = (text: string): string[] => Array.from(text);

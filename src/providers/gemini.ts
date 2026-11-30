@@ -22,12 +22,13 @@
  *   - A prompt blocked by safety filters comes back as 200 with no candidates and a
  *     promptFeedback.blockReason: that is invalid_request (the content was refused).
  *
- * Non-streaming only for now (Unit 1.3b); stream() arrives in Unit 1.6.
+ * complete(): Unit 1.3b. stream(): Unit 1.6a (streamGenerateContent?alt=sse).
  */
 import type { ProviderAdapter } from "../core/adapter.js";
 import { type ErrorType, GatewayError } from "../core/errors.js";
 import type { ChatRequest, ChatResponse, FinishReason, StreamChunk, Usage } from "../core/types.js";
-import { badResponse, postJson } from "./http.js";
+import { parseSSE } from "../lib/stream-parsers.js";
+import { badResponse, openStream, parseJsonEvent, postJson, streamError } from "./http.js";
 
 export const GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta";
 
@@ -67,6 +68,27 @@ export function classifyGeminiError(status: number, body: unknown): ErrorType | 
   if (reasons.includes("API_KEY_INVALID")) return "auth_error";
   if (typeof message === "string" && /api key not valid/i.test(message)) return "auth_error";
   return undefined;
+}
+
+/** Visible answer text of a candidate: non-thought parts joined; missing parts = "". */
+function answerText(candidate: Record<string, unknown>): string {
+  const content = candidate.content;
+  const parts = isObject(content) && Array.isArray(content.parts) ? content.parts : [];
+  return parts
+    .filter((p): p is Record<string, unknown> => isObject(p) && p.thought !== true)
+    .map((p) => (typeof p.text === "string" ? p.text : ""))
+    .join("");
+}
+
+/** A prompt refused by safety filters: no candidates, promptFeedback.blockReason set. */
+function blockedPrompt(raw: Record<string, unknown>): GatewayError | null {
+  const feedback = raw.promptFeedback;
+  const reason = isObject(feedback) ? feedback.blockReason : undefined;
+  return typeof reason === "string"
+    ? new GatewayError("invalid_request", `gemini blocked the prompt (${reason})`, {
+        provider: "gemini",
+      })
+    : null;
 }
 
 function parseUsage(u: unknown): Usage | null {
@@ -142,39 +164,70 @@ export class GeminiAdapter implements ProviderAdapter {
     if (!isObject(raw)) throw badResponse("gemini", "a body that is not an object");
     const candidate: unknown = Array.isArray(raw.candidates) ? raw.candidates[0] : undefined;
     if (candidate === undefined) {
-      const feedback = raw.promptFeedback;
-      const reason = isObject(feedback) ? feedback.blockReason : undefined;
-      if (typeof reason === "string") {
-        throw new GatewayError("invalid_request", `gemini blocked the prompt (${reason})`, {
-          provider: "gemini",
-        });
-      }
-      throw badResponse("gemini", "no candidates");
+      throw blockedPrompt(raw) ?? badResponse("gemini", "no candidates");
     }
     if (!isObject(candidate)) throw badResponse("gemini", "a malformed candidate");
 
     // `content.parts` can be missing (e.g. MAX_TOKENS spent on thinking, or a safety stop):
     // that is an empty answer, not a malformed one.
-    const content = candidate.content;
-    const parts = isObject(content) && Array.isArray(content.parts) ? content.parts : [];
-    const text = parts
-      .filter((p): p is Record<string, unknown> => isObject(p) && p.thought !== true)
-      .map((p) => (typeof p.text === "string" ? p.text : ""))
-      .join("");
-
     return {
       model: typeof raw.modelVersion === "string" ? raw.modelVersion : req.providerModel,
-      content: text,
+      content: answerText(candidate),
       finishReason: mapGeminiFinish(candidate.finishReason),
       usage: parseUsage(raw.usageMetadata),
     };
   }
 
-  // eslint-disable-next-line require-yield -- placeholder until Unit 1.6 implements streaming
-  async *stream(): AsyncGenerator<StreamChunk> {
-    await Promise.resolve();
-    throw new GatewayError("internal_error", "streaming is not implemented yet for gemini", {
+  /**
+   * Streaming: each SSE event is a partial generateContent response. Text comes from the
+   * candidate's non-thought parts (the last event often carries only an empty part with a
+   * thoughtSignature, seen in Unit 0.4). Gemini has no [DONE]: the stream is complete only if
+   * some event carried a finishReason; without one the answer may be truncated, so it is
+   * provider_bad_response. Usage and modelVersion: the last values seen win.
+   *
+   * Note (Unit 0.4 baseline): this model tends to deliver the whole answer in one burst, so a
+   * Gemini "stream" often has a single delta.
+   */
+  async *stream(req: ChatRequest, signal: AbortSignal): AsyncGenerator<StreamChunk> {
+    if (!this.apiKey) {
+      throw new GatewayError("auth_error", "gemini API key is not configured on the gateway", {
+        provider: "gemini",
+      });
+    }
+    const requestBody = this.buildBody(req);
+    const body = await openStream({
       provider: "gemini",
+      url: `${this.baseUrl}/models/${encodeURIComponent(req.providerModel)}:streamGenerateContent?alt=sse`,
+      headers: { "x-goog-api-key": this.apiKey },
+      body: requestBody,
+      signal,
+      secrets: [this.apiKey],
+      classify: classifyGeminiError,
     });
+
+    let model = req.providerModel;
+    let finish: FinishReason | null = null;
+    let usage: Usage | null = null;
+    for await (const data of parseSSE(body)) {
+      const event = parseJsonEvent("gemini", data);
+      if (event.error !== undefined) throw streamError("gemini", event.error, [this.apiKey]);
+      if (typeof event.modelVersion === "string") model = event.modelVersion;
+      usage = parseUsage(event.usageMetadata) ?? usage;
+
+      const candidate: unknown = Array.isArray(event.candidates) ? event.candidates[0] : undefined;
+      if (candidate === undefined) {
+        const blocked = blockedPrompt(event);
+        if (blocked) throw blocked;
+        continue;
+      }
+      if (!isObject(candidate)) throw badResponse("gemini", "a malformed candidate");
+      const text = answerText(candidate);
+      if (text !== "") yield { type: "delta", text };
+      if (typeof candidate.finishReason === "string") {
+        finish = mapGeminiFinish(candidate.finishReason);
+      }
+    }
+    if (finish === null) throw badResponse("gemini", "a stream that ended without a finishReason");
+    yield { type: "done", model, finishReason: finish, usage };
   }
 }

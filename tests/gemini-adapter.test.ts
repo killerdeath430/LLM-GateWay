@@ -1,6 +1,5 @@
 /** GeminiAdapter against a mocked fetch. Bodies follow shapes observed in Units 0.3/0.4. */
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { ProviderAdapter } from "../src/core/adapter.js";
 import { GatewayError } from "../src/core/errors.js";
 import type { ChatRequest } from "../src/core/types.js";
 import { GeminiAdapter } from "../src/providers/gemini.js";
@@ -285,11 +284,5 @@ describe("GeminiAdapter errors", () => {
     const e = await failure(adapter.complete(req, signal()));
     expect(e.message).not.toContain(KEY);
     expect(e.message).toContain("***");
-  });
-
-  it("stream() is not implemented until Unit 1.6", async () => {
-    const viaInterface: ProviderAdapter = adapter;
-    const e = await failure(viaInterface.stream(req, signal())[Symbol.asyncIterator]().next());
-    expect(e.type).toBe("internal_error");
   });
 });

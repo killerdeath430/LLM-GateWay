@@ -1,6 +1,5 @@
 /** GroqAdapter against a mocked fetch. Response bodies follow shapes observed in Unit 0.3/0.4. */
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { ProviderAdapter } from "../src/core/adapter.js";
 import { GatewayError } from "../src/core/errors.js";
 import type { ChatRequest } from "../src/core/types.js";
 import { GroqAdapter } from "../src/providers/groq.js";
@@ -192,14 +191,5 @@ describe("GroqAdapter.complete", () => {
     mockFetch(() => jsonResponse(401, { error: { message: `key ${KEY} is invalid` } }));
     const e = await failure(adapter.complete(req, signal()));
     expect(e.message).not.toContain(KEY);
-  });
-});
-
-describe("GroqAdapter.stream", () => {
-  it("is not implemented until Unit 1.6", async () => {
-    const viaInterface: ProviderAdapter = adapter; // how the route will call it
-    const iter = viaInterface.stream(req, signal())[Symbol.asyncIterator]();
-    const e = await failure(iter.next());
-    expect(e.type).toBe("internal_error");
   });
 });

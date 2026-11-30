@@ -10,12 +10,13 @@
  *   - `usage.completion_tokens` already includes reasoning tokens; the split is in
  *     `completion_tokens_details.reasoning_tokens`.
  *
- * Non-streaming only for now (Unit 1.3a); stream() arrives in Unit 1.6.
+ * complete(): Unit 1.3a. stream(): Unit 1.6a.
  */
 import type { ProviderAdapter } from "../core/adapter.js";
 import { GatewayError } from "../core/errors.js";
 import type { ChatRequest, ChatResponse, FinishReason, StreamChunk, Usage } from "../core/types.js";
-import { badResponse, postJson } from "./http.js";
+import { parseSSE } from "../lib/stream-parsers.js";
+import { badResponse, openStream, parseJsonEvent, postJson, streamError } from "./http.js";
 
 export const GROQ_BASE_URL = "https://api.groq.com/openai/v1";
 
@@ -105,11 +106,52 @@ export class GroqAdapter implements ProviderAdapter {
     };
   }
 
-  // eslint-disable-next-line require-yield -- placeholder until Unit 1.6 implements streaming
-  async *stream(): AsyncGenerator<StreamChunk> {
-    await Promise.resolve();
-    throw new GatewayError("internal_error", "streaming is not implemented yet for groq", {
+  /**
+   * Streaming: SSE from chat/completions with stream:true. Usage is always requested
+   * (stream_options.include_usage) because the gateway needs it for logging and cost, whatever
+   * the client asked for. Groq sends usage twice with equal values (seen in Unit 0.4); the last
+   * one wins. `delta.reasoning` is hidden reasoning and is skipped. The stream must end with
+   * [DONE]; without it the answer may be truncated, so it is provider_bad_response.
+   */
+  async *stream(req: ChatRequest, signal: AbortSignal): AsyncGenerator<StreamChunk> {
+    if (!this.apiKey) {
+      throw new GatewayError("auth_error", "groq API key is not configured on the gateway", {
+        provider: "groq",
+      });
+    }
+    const body = await openStream({
       provider: "groq",
+      url: `${this.baseUrl}/chat/completions`,
+      headers: { authorization: `Bearer ${this.apiKey}` },
+      body: { ...this.buildBody(req), stream: true, stream_options: { include_usage: true } },
+      signal,
+      secrets: [this.apiKey],
     });
+
+    let model = req.providerModel;
+    let finish: FinishReason | null = null;
+    let usage: Usage | null = null;
+    let sawDone = false;
+    for await (const data of parseSSE(body)) {
+      if (data === "[DONE]") {
+        sawDone = true;
+        break;
+      }
+      const event = parseJsonEvent("groq", data);
+      if (event.error !== undefined) throw streamError("groq", event.error, [this.apiKey]);
+      if (typeof event.model === "string") model = event.model;
+      const xGroq = event.x_groq;
+      usage = parseUsage(event.usage ?? (isObject(xGroq) ? xGroq.usage : undefined)) ?? usage;
+
+      const choice: unknown = Array.isArray(event.choices) ? event.choices[0] : undefined;
+      if (!isObject(choice)) continue; // e.g. the usage-only event has choices: []
+      const delta = choice.delta;
+      if (isObject(delta) && typeof delta.content === "string" && delta.content !== "") {
+        yield { type: "delta", text: delta.content };
+      }
+      if (typeof choice.finish_reason === "string") finish = mapGroqFinish(choice.finish_reason);
+    }
+    if (!sawDone) throw badResponse("groq", "a stream that ended without [DONE]");
+    yield { type: "done", model, finishReason: finish ?? "other", usage };
   }
 }

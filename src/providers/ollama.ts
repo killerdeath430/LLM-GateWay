@@ -17,12 +17,11 @@
  * Ollama needs no key. Unreachable server -> provider_unavailable ("could not reach ollama");
  * unknown model -> HTTP 404 {"error": "model ... not found"} -> provider_unavailable.
  *
- * Non-streaming only for now (Unit 1.3c); stream() arrives in Unit 1.6.
+ * complete(): Unit 1.3c. stream(): Unit 1.6a (NDJSON).
  */
 import type { ProviderAdapter } from "../core/adapter.js";
-import { GatewayError } from "../core/errors.js";
 import type { ChatRequest, ChatResponse, FinishReason, StreamChunk, Usage } from "../core/types.js";
-import { badResponse, postJson } from "./http.js";
+import { badResponse, ndjsonObjects, openStream, postJson, streamError } from "./http.js";
 
 export const OLLAMA_BASE_URL = "http://127.0.0.1:11434";
 export const OLLAMA_KEEP_ALIVE = "30m"; // same as the Unit 0.4 baseline
@@ -101,11 +100,40 @@ export class OllamaAdapter implements ProviderAdapter {
     };
   }
 
-  // eslint-disable-next-line require-yield -- placeholder until Unit 1.6 implements streaming
-  async *stream(): AsyncGenerator<StreamChunk> {
-    await Promise.resolve();
-    throw new GatewayError("internal_error", "streaming is not implemented yet for ollama", {
+  /**
+   * Streaming: NDJSON from /api/chat with stream:true, one object per line. message.content
+   * pieces are the answer; `message.thinking` is skipped. The final line has done:true with the
+   * finish reason and token counts. A stream that ends without done:true may be truncated, so
+   * it is provider_bad_response. An {"error": "..."} line means Ollama failed mid-generation.
+   */
+  async *stream(req: ChatRequest, signal: AbortSignal): AsyncGenerator<StreamChunk> {
+    const body = await openStream({
       provider: "ollama",
+      url: `${this.baseUrl}/api/chat`,
+      headers: {},
+      body: { ...this.buildBody(req), stream: true },
+      signal,
+      secrets: [],
     });
+
+    let model = req.providerModel;
+    for await (const line of ndjsonObjects("ollama", body)) {
+      if (line.error !== undefined) throw streamError("ollama", line.error, []);
+      if (typeof line.model === "string") model = line.model;
+      const message = line.message;
+      if (isObject(message) && typeof message.content === "string" && message.content !== "") {
+        yield { type: "delta", text: message.content };
+      }
+      if (line.done === true) {
+        yield {
+          type: "done",
+          model,
+          finishReason: mapOllamaFinish(line.done_reason),
+          usage: parseUsage(line),
+        };
+        return;
+      }
+    }
+    throw badResponse("ollama", "a stream that ended without done:true");
   }
 }

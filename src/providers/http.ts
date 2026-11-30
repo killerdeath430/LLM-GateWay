@@ -2,8 +2,9 @@
  * The one HTTP call path every provider adapter uses, and the one place where HTTP-level
  * failures become the gateway's error types (src/core/errors.ts).
  *
- * Callers: src/providers/{groq,gemini,ollama}.ts (Unit 1.3). Streaming (1.6) reuses the error
- * mapping (mapFetchFailure, httpError).
+ * Callers: src/providers/{groq,gemini,ollama}.ts: postJson for complete() (Unit 1.3),
+ * openStream + parseJsonEvent / ndjsonObjects for stream() (Unit 1.6). Both paths share the
+ * same error mapping, so a 429 is a 429 whether or not the client asked to stream.
  *
  * Mapping (decision D21, tested in tests/providers-http.test.ts):
  *   HTTP 400/413/422        -> invalid_request        provider rejected the content
@@ -20,6 +21,7 @@
  */
 import { type ErrorType, GatewayError } from "../core/errors.js";
 import type { ProviderName } from "../core/types.js";
+import { parseNDJSON, StreamParseError } from "../lib/stream-parsers.js";
 
 const MAX_MESSAGE = 200;
 
@@ -152,4 +154,105 @@ export async function postJson(opts: PostJsonOptions): Promise<unknown> {
 /** Shorthand for "the 2xx body didn't have the shape we expected". */
 export function badResponse(provider: ProviderName, what: string): GatewayError {
   return new GatewayError("provider_bad_response", `${provider} returned ${what}`, { provider });
+}
+
+/**
+ * Starts a streaming POST and returns its body as byte chunks once the provider answered 2xx.
+ *   - fetch failure or non-2xx before the body: the same GatewayErrors as postJson, so the route
+ *     can still answer with a normal JSON error and the right status.
+ *   - failure while reading the body (timeout, connection cut): mapped by mapFetchFailure, so a
+ *     mid-stream timeout is provider_timeout and a client disconnect is rethrown unchanged.
+ */
+export async function openStream(opts: PostJsonOptions): Promise<AsyncIterable<Uint8Array>> {
+  let res: Response;
+  try {
+    res = await fetch(opts.url, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...opts.headers },
+      body: JSON.stringify(opts.body),
+      signal: opts.signal,
+    });
+  } catch (err) {
+    mapFetchFailure(err, opts.signal, opts.provider);
+  }
+  if (res.status < 200 || res.status > 299) {
+    let text = "";
+    try {
+      text = await res.text();
+    } catch (err) {
+      mapFetchFailure(err, opts.signal, opts.provider);
+    }
+    throw httpError(res.status, text, opts);
+  }
+  if (!res.body) throw badResponse(opts.provider, "an empty stream");
+  return guardBody(res.body as AsyncIterable<Uint8Array>, opts.signal, opts.provider);
+}
+
+async function* guardBody(
+  body: AsyncIterable<Uint8Array>,
+  signal: AbortSignal,
+  provider: ProviderName,
+): AsyncGenerator<Uint8Array> {
+  try {
+    yield* body;
+  } catch (err) {
+    mapFetchFailure(err, signal, provider);
+  }
+}
+
+function isRecord(x: unknown): x is Record<string, unknown> {
+  return typeof x === "object" && x !== null && !Array.isArray(x);
+}
+
+/** Parses one SSE `data:` payload as a JSON object, or throws provider_bad_response. */
+export function parseJsonEvent(provider: ProviderName, data: string): Record<string, unknown> {
+  let x: unknown;
+  try {
+    x = JSON.parse(data);
+  } catch {
+    throw badResponse(provider, "a stream event that is not JSON");
+  }
+  if (!isRecord(x)) throw badResponse(provider, "a stream event that is not an object");
+  return x;
+}
+
+/** NDJSON objects from a byte stream; unparseable lines become provider_bad_response. */
+export async function* ndjsonObjects(
+  provider: ProviderName,
+  body: AsyncIterable<Uint8Array>,
+): AsyncGenerator<Record<string, unknown>> {
+  try {
+    for await (const x of parseNDJSON(body)) {
+      if (!isRecord(x)) throw badResponse(provider, "a stream line that is not an object");
+      yield x;
+    }
+  } catch (err) {
+    if (err instanceof StreamParseError)
+      throw badResponse(provider, "a stream line that is not JSON");
+    throw err;
+  }
+}
+
+/**
+ * An error reported inside an already-started stream (e.g. {"error": {...}} as an event): the
+ * provider failed while generating. The message is redacted and truncated like httpError's.
+ */
+export function streamError(
+  provider: ProviderName,
+  error: unknown,
+  secrets: readonly (string | undefined)[],
+): GatewayError {
+  const raw =
+    typeof error === "string"
+      ? error
+      : isRecord(error) && typeof error.message === "string"
+        ? error.message
+        : "";
+  let detail = redactSecrets(raw, secrets).replace(/\s+/g, " ").trim();
+  if (detail.length > MAX_MESSAGE) detail = `${detail.slice(0, MAX_MESSAGE)}...`;
+  return new GatewayError(
+    "provider_unavailable",
+    `${provider} failed mid-stream${detail ? `: ${detail}` : ""}`,
+    { provider },
+  );
 }

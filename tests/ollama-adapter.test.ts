@@ -1,6 +1,5 @@
 /** OllamaAdapter against a mocked fetch. Bodies follow shapes observed in Units 0.3/0.4. */
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { ProviderAdapter } from "../src/core/adapter.js";
 import { GatewayError } from "../src/core/errors.js";
 import type { ChatRequest } from "../src/core/types.js";
 import { OllamaAdapter } from "../src/providers/ollama.js";
@@ -173,11 +172,5 @@ describe("OllamaAdapter errors", () => {
     const p = adapter.complete(req, ac.signal).catch((e: unknown) => e);
     ac.abort();
     expect(await p).not.toBeInstanceOf(GatewayError);
-  });
-
-  it("stream() is not implemented until Unit 1.6", async () => {
-    const viaInterface: ProviderAdapter = adapter;
-    const e = await failure(viaInterface.stream(req, signal())[Symbol.asyncIterator]().next());
-    expect(e.type).toBe("internal_error");
   });
 });

@@ -12,6 +12,7 @@ import type { ChatRequest } from "../../src/core/types.js";
 import { GeminiAdapter } from "../../src/providers/gemini.js";
 import { GroqAdapter } from "../../src/providers/groq.js";
 import { OllamaAdapter } from "../../src/providers/ollama.js";
+import { collectChecked } from "../helpers/adapter-contract.js";
 
 const base = {
   requestedModel: "live-test",
@@ -60,4 +61,44 @@ describe.skipIf(process.env.SKIP_OLLAMA === "1")("ollama (live, local)", () => {
     expect(res.finishReason).toBe("stop");
     expect(res.usage?.outputTokens).toBeGreaterThan(0);
   });
+});
+
+/**
+ * Streaming (Unit 1.6a): the same tiny prompt through each adapter's stream(), checked with the
+ * adapter contract (deltas, then exactly one done). Run alone with: -t "streams"
+ */
+describe("live streams", () => {
+  const ollamaCfg = process.env.OLLAMA_BASE_URL ? { baseUrl: process.env.OLLAMA_BASE_URL } : {};
+  const cases = [
+    {
+      name: "groq",
+      skip: !process.env.GROQ_API_KEY,
+      adapter: new GroqAdapter({ apiKey: process.env.GROQ_API_KEY }),
+      model: "openai/gpt-oss-20b",
+    },
+    {
+      name: "gemini",
+      skip: !process.env.GEMINI_API_KEY,
+      adapter: new GeminiAdapter({ apiKey: process.env.GEMINI_API_KEY }),
+      model: "gemini-3.1-flash-lite",
+    },
+    {
+      name: "ollama",
+      skip: process.env.SKIP_OLLAMA === "1",
+      adapter: new OllamaAdapter(ollamaCfg),
+      model: "qwen2.5-coder:7b",
+    },
+  ] as const;
+
+  for (const c of cases) {
+    it.skipIf(c.skip)(`${c.name} streams a tiny prompt`, async () => {
+      const req: ChatRequest = { ...base, provider: c.name, providerModel: c.model };
+      const { text, done } = await collectChecked(
+        c.adapter.stream(req, AbortSignal.timeout(110_000)),
+      );
+      expect(text.toLowerCase()).toContain("pong");
+      expect(done.finishReason).toBe("stop");
+      expect(done.usage?.outputTokens).toBeGreaterThan(0);
+    });
+  }
 });
