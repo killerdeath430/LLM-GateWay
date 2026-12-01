@@ -2,14 +2,14 @@
 
 An OpenAI-compatible LLM gateway in front of Gemini, Groq and Ollama, with model-alias routing, client API keys, streaming, and per-request logging of tokens, latency and cost.
 
-> **Status: Phase 1 in progress (Units 1.1–1.6 done).** `POST /v1/chat/completions` routes to Groq, Gemini or Ollama by alias, streaming (OpenAI-format SSE ending with `data: [DONE]`) or not, with OpenAI-format responses and errors. `GET /v1/models` lists what can be used. Every `/v1` request needs a gateway-issued API key. Every chat request is logged to Postgres with tokens, latency and cost. Not yet: the gateway-overhead measurement and the OpenAI SDK client.
+> **Status: Phase 1 in progress (Units 1.1–1.8 done).** `POST /v1/chat/completions` routes to Groq, Gemini or Ollama by alias, streaming (OpenAI-format SSE ending with `data: [DONE]`) or not, with OpenAI-format responses and errors. `GET /v1/models` lists what can be used. Every `/v1` request needs a gateway-issued API key. Every chat request is logged to Postgres with tokens, latency and cost. Gateway overhead is measured (see Results). Not yet: the OpenAI SDK client.
 
 ## Status
 
 | Phase | Scope                                                                                                    | State                               |
 | ----- | -------------------------------------------------------------------------------------------------------- | ----------------------------------- |
 | 0     | Setup, Postgres, connectivity, direct latency baseline                                                   | Done                                |
-| 1     | `/v1/chat/completions` (stream and non-stream), aliases, client keys, logging and cost, gateway overhead | In progress (1.1–1.7 done)          |
+| 1     | `/v1/chat/completions` (stream and non-stream), aliases, client keys, logging and cost, gateway overhead | In progress (1.1–1.8 done)          |
 | 2+    | Retries, failover, rate limiting, caching, evals, dashboards, deployment                                 | Future work, not in this engagement |
 
 ## Quick start
@@ -119,7 +119,27 @@ What the numbers mean, plainly:
 
 ### Gateway overhead
 
-The same prompts through the gateway, interleaved with direct calls (Phase 1, Unit 1.8). Currently: TODO(measure).
+Every frozen prompt went to each provider twice, back to back: once directly, and once through the gateway running as its own process. The order inside each pair alternated. Both sides were streamed and measured the same way, using the same pacing as the direct baseline.
+
+- Command: `npm run overhead` (gateway started separately), then `npm run overhead:join` and `npm run overhead:summary`
+- Run: `overhead-2026-11-30T12-01-54-305Z` (2026-11-30, git `c5107c0`), one machine and network, single concurrency
+- **The run was interrupted at 546 of 606 calls** (the session ended): repetitions 1–4 are complete, plus 90 of repetition 5's 150 pairs. That gives 270 complete pairs and no half pairs. The meta file says `finishedAt: null`, which is accurate. The request_logs join was then written by `npm run overhead:join`.
+- Raw rows: [results/baseline_gateway.jsonl](results/baseline_gateway.jsonl) · gateway-side rows: [results/baseline_gateway.server.json](results/baseline_gateway.server.json) · settings: [results/baseline_gateway.meta.json](results/baseline_gateway.meta.json) · full tables: [results/baseline_gateway.summary.md](results/baseline_gateway.summary.md)
+
+| Provider | Gateway's own overhead p50 / p95 | Paired total delta p50 / p95 | Pairs | TTFT p50, direct → gateway | Total p50, direct → gateway | OK direct / gateway |
+| -------- | -------------------------------- | ---------------------------- | ----- | -------------------------- | --------------------------- | ------------------- |
+| Groq     | 0.6 / 29.8 ms (n=90)             | +16 / +269 ms                | 90    | 656 → 629 ms               | 748 → 749 ms                | 90 / 90             |
+| Gemini   | 0.6 / 26.0 ms (n=71)             | +29 / +29,774 ms             | 62    | 1,556 → 1,359 ms           | 1,839 → 1,895 ms            | 75 / 90 · 71 / 90   |
+| Ollama   | 0.6 / 15.6 ms (n=90)             | +14 / +2,093 ms              | 89    | 195 → 172 ms               | 8,252 → 8,208 ms            | 89 / 90 · 90 / 90   |
+
+"Gateway's own overhead" is `request_logs.gateway_overhead_ms`, measured inside the gateway: total time minus time spent waiting on the provider. "Paired delta" is gateway minus direct for each back-to-back pair where both calls succeeded. It includes the provider's own variation between two identical calls, so it is noisier, and its p95 mostly reflects the provider.
+
+What the numbers mean, plainly:
+
+- **The gateway itself adds well under a millisecond at the median** (0.6 ms for every provider) and tens of milliseconds at p95. That is small next to provider latency, which runs from hundreds of milliseconds to seconds.
+- **For Groq, compare time to first visible token (TTFT) and total time, not TTFB.** Groq's direct stream sends bytes (hidden reasoning, an empty role chunk) before any visible text. The gateway deliberately does not forward hidden reasoning, so its first byte _is_ the first visible text. In the full table its TTFB p50 is 169 ms higher for that reason alone, while TTFT and total match. Groq's TTFT covers 76 of 90 calls on each side; the other 14 answers had no visible text, because reasoning used the whole token budget (as in the direct baseline).
+- **Gemini was degraded again,** with HTTP 503 "high demand" on about 15% of calls on both sides. Its tails are not comparable between sides: direct calls waited up to 180 s, but the gateway's configured Gemini timeout is 60 s ([config/models.yaml](config/models.yaml)), so it ended 7 very slow calls with a 504. That makes the gateway's p95 look _better_ (33 s vs 66 s); it is not faster.
+- **Ollama caches the prompt it just processed,** so whichever call of a pair goes second skips reading the prompt (seen in the trial run: 13.8 s vs 0.16 s to first byte on a long prompt). Alternating the order within pairs balances this across the run. For Ollama, the gateway's own measured overhead is the reliable number.
 
 ## Limitations
 

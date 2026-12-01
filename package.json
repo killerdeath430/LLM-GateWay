@@ -23,7 +23,8 @@
     "baseline:summary": "node --import tsx scripts/summarize-baseline.ts",
     "create-key": "node --env-file-if-exists=.env --import tsx scripts/create-key.ts",
     "overhead": "node --env-file-if-exists=.env --import tsx scripts/overhead.ts",
-    "overhead:summary": "node --import tsx scripts/summarize-overhead.ts"
+    "overhead:summary": "node --import tsx scripts/summarize-overhead.ts",
+    "overhead:join": "node --env-file-if-exists=.env --import tsx scripts/overhead-join.ts"
   },
   "dependencies": {
     "fastify": "5.12.8",

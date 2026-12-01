@@ -1,0 +1,58 @@
+{
+  "runId": "overhead-2026-11-30T12-01-54-305Z",
+  "kind": "direct-vs-gateway",
+  "startedAt": "2026-11-30T12:01:54.305Z",
+  "finishedAt": null,
+  "command": "npm run overhead --",
+  "gitCommit": "c5107c06f66523b7d46b9e0624f83ec9f9970f5c",
+  "gitDirty": false,
+  "node": "v24.12.0",
+  "platform": "win32-x64",
+  "gatewayUrl": "http://127.0.0.1:8080",
+  "models": {
+    "gemini": "gemini-3.1-flash-lite",
+    "groq": "openai/gpt-oss-20b",
+    "ollama": "qwen2.5-coder:7b"
+  },
+  "gatewayModels": {
+    "gemini": "gemini/gemini-3.1-flash-lite",
+    "groq": "groq/openai/gpt-oss-20b",
+    "ollama": "ollama/qwen2.5-coder:7b"
+  },
+  "promptSetVersion": 1,
+  "promptSetSha256": "590701c99514788e5145c37bb52bd34771b79887b8805ec64cbc50c5978b12b6",
+  "temperature": 0,
+  "reps": 5,
+  "promptIds": [
+    "s01",
+    "s02",
+    "s03",
+    "s04",
+    "s05",
+    "s06",
+    "s07",
+    "m01",
+    "m02",
+    "m03",
+    "m04",
+    "m05",
+    "m06",
+    "m07",
+    "l01",
+    "l02",
+    "l03",
+    "l04",
+    "l05",
+    "l06"
+  ],
+  "plannedCalls": 606,
+  "gapsMs": {
+    "gemini": 5000,
+    "groq": 10000,
+    "ollama": 0
+  },
+  "cooldownMs": 60000,
+  "timeoutMs": 180000,
+  "completedCalls": 0,
+  "failedCalls": 0
+}
