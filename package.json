@@ -24,7 +24,8 @@
     "create-key": "node --env-file-if-exists=.env --import tsx scripts/create-key.ts",
     "overhead": "node --env-file-if-exists=.env --import tsx scripts/overhead.ts",
     "overhead:summary": "node --import tsx scripts/summarize-overhead.ts",
-    "overhead:join": "node --env-file-if-exists=.env --import tsx scripts/overhead-join.ts"
+    "overhead:join": "node --env-file-if-exists=.env --import tsx scripts/overhead-join.ts",
+    "example:sdk": "node --env-file-if-exists=.env --import tsx examples/openai-sdk.ts"
   },
   "dependencies": {
     "fastify": "5.12.8",
@@ -37,6 +38,7 @@
     "@types/pg": "8.23.1",
     "eslint": "10.15.0",
     "eslint-config-prettier": "10.1.8",
+    "openai": "7.66.0",
     "prettier": "3.10.1",
     "tsx": "4.23.15",
     "typescript": "6.0.3",

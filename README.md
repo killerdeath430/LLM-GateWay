@@ -2,14 +2,14 @@
 
 An OpenAI-compatible LLM gateway in front of Gemini, Groq and Ollama, with model-alias routing, client API keys, streaming, and per-request logging of tokens, latency and cost.
 
-> **Status: Phase 1 in progress (Units 1.1–1.8 done).** `POST /v1/chat/completions` routes to Groq, Gemini or Ollama by alias, streaming (OpenAI-format SSE ending with `data: [DONE]`) or not, with OpenAI-format responses and errors. `GET /v1/models` lists what can be used. Every `/v1` request needs a gateway-issued API key. Every chat request is logged to Postgres with tokens, latency and cost. Gateway overhead is measured (see Results). Not yet: the OpenAI SDK client.
+> **Status: Phase 1 complete.** `POST /v1/chat/completions` routes to Groq, Gemini or Ollama by alias, streaming (OpenAI-format SSE ending with `data: [DONE]`) or not, with OpenAI-format responses and errors. `GET /v1/models` lists what can be used. Every `/v1` request needs a gateway-issued API key. Every chat request is logged to Postgres with tokens, latency and cost. Gateway overhead is measured (see Results). The official OpenAI SDK works against it by changing only `baseURL` and the API key.
 
 ## Status
 
 | Phase | Scope                                                                                                    | State                               |
 | ----- | -------------------------------------------------------------------------------------------------------- | ----------------------------------- |
 | 0     | Setup, Postgres, connectivity, direct latency baseline                                                   | Done                                |
-| 1     | `/v1/chat/completions` (stream and non-stream), aliases, client keys, logging and cost, gateway overhead | In progress (1.1–1.8 done)          |
+| 1     | `/v1/chat/completions` (stream and non-stream), aliases, client keys, logging and cost, gateway overhead | Done                                |
 | 2+    | Retries, failover, rate limiting, caching, evals, dashboards, deployment                                 | Future work, not in this engagement |
 
 ## Quick start
@@ -25,19 +25,23 @@ npm run create-key -- --name "my laptop"   # prints a gw_... key once: save it
 npm run dev             # http://127.0.0.1:8080/health
 ```
 
-| Script                     | What it does                                                        |
-| -------------------------- | ------------------------------------------------------------------- |
-| `npm run build`            | Compile `src/` to `dist/`                                           |
-| `npm run typecheck`        | Type-check src, tests and scripts                                   |
-| `npm run lint`             | ESLint plus a Prettier check                                        |
-| `npm test`                 | Vitest (never calls real providers)                                 |
-| `npm run test:live`        | Opt-in smoke test: one tiny real call per provider                  |
-| `npm run test:db`          | Tests against the local Postgres (needs `docker compose up -d`)     |
-| `npm run create-key`       | Create a client API key (`-- --name "label"`), shown once           |
-| `npm run migrate`          | Apply pending SQL migrations                                        |
-| `npm run connectivity`     | One direct call to each provider (2 free-tier calls + local Ollama) |
-| `npm run baseline`         | Direct streaming latency baseline (303 calls, see Results)          |
-| `npm run baseline:summary` | p50/p95 tables from a baseline `.jsonl`                             |
+| Script                     | What it does                                                               |
+| -------------------------- | -------------------------------------------------------------------------- |
+| `npm run build`            | Compile `src/` to `dist/`                                                  |
+| `npm run typecheck`        | Type-check src, tests and scripts                                          |
+| `npm run lint`             | ESLint plus a Prettier check                                               |
+| `npm test`                 | Vitest (never calls real providers)                                        |
+| `npm run test:live`        | Opt-in smoke test: one tiny real call per provider                         |
+| `npm run test:db`          | Tests against the local Postgres (needs `docker compose up -d`)            |
+| `npm run create-key`       | Create a client API key (`-- --name "label"`), shown once                  |
+| `npm run migrate`          | Apply pending SQL migrations                                               |
+| `npm run connectivity`     | One direct call to each provider (2 free-tier calls + local Ollama)        |
+| `npm run baseline`         | Direct streaming latency baseline (303 calls, see Results)                 |
+| `npm run baseline:summary` | p50/p95 tables from a baseline `.jsonl`                                    |
+| `npm run overhead`         | Direct vs gateway pairs (gateway must be running; see Results)             |
+| `npm run overhead:join`    | Join a run's gateway calls to `request_logs` (for interrupted runs)        |
+| `npm run overhead:summary` | Direct vs gateway tables from an overhead `.jsonl`                         |
+| `npm run example:sdk`      | The official OpenAI SDK against the running gateway (`GATEWAY_KEY=gw_...`) |
 
 ## Using the gateway
 
@@ -69,6 +73,41 @@ curl -N http://127.0.0.1:8080/v1/chat/completions \
 Streaming sends `chat.completion.chunk` events (`delta.role` first, then `delta.content` pieces, then `finish_reason`) and ends with `data: [DONE]`. If the provider fails before the first chunk, you get a normal JSON error with the right HTTP status. If it fails mid-stream, you get one `data: {"error": {...}}` event and **no** `[DONE]`, so a cut-off answer never looks complete. If the client disconnects, the gateway cancels the provider request.
 
 The response's `model` field names the provider and model that actually answered. Supported request fields: `model`, `messages` (system/user/assistant, text only), `temperature`, `top_p`, `max_tokens`, `stop`, `stream`. Any other field, including `tools`, returns 400 naming the field. Client keys are stored only as SHA-256 hashes (the raw key is shown once at creation); provider keys stay in environment variables and are scrubbed from every log line. Errors use OpenAI's `{"error": {...}}` shape, with these types: `invalid_request`, `auth_error`, `provider_rate_limited`, `provider_unavailable`, `provider_timeout`, `provider_bad_response`, `internal_error`.
+
+## Using the official OpenAI SDK
+
+An unmodified OpenAI SDK client works against the gateway. Only these two settings change:
+
+```ts
+import OpenAI from "openai";
+
+const client = new OpenAI({
+  baseURL: "http://127.0.0.1:8080/v1", // was: default (api.openai.com)
+  apiKey: process.env.GATEWAY_KEY, // was: OPENAI_API_KEY (now a gw_... key from npm run create-key)
+});
+
+const completion = await client.chat.completions.create({
+  model: "fast", // any alias or exact id from GET /v1/models
+  messages: [{ role: "user", content: "Reply with exactly: pong" }],
+});
+
+const stream = await client.chat.completions.create({
+  model: "fast",
+  messages: [/* ... */],
+  stream: true,
+});
+for await (const chunk of stream) process.stdout.write(chunk.choices[0]?.delta.content ?? "");
+```
+
+The full program is [examples/openai-sdk.ts](examples/openai-sdk.ts) (`GATEWAY_KEY=gw_... npm run example:sdk`). [tests/openai-sdk.test.ts](tests/openai-sdk.test.ts) runs the real SDK (`openai` 7.66.0) against the real server on every `npm test`. It covers:
+
+- non-streaming completions, with usage and the `x-request-id` header;
+- streaming to the end;
+- `models.list()`;
+- gateway errors arriving as the SDK's own classes (`AuthenticationError`, `BadRequestError`, `RateLimitError`);
+- a provider failing mid-stream making the SDK throw, rather than ending quietly.
+
+Known limitation: the SDK now marks `max_tokens` as deprecated in favour of `max_completion_tokens`. The gateway supports only `max_tokens`, and rejects `max_completion_tokens` with a 400 that names the field.
 
 ## Request logging and cost
 
@@ -148,3 +187,4 @@ What the numbers mean, plainly:
 - Ollama latency depends on local hardware and is not comparable to the hosted providers.
 - Free-tier rate limits may affect the measurements.
 - No reliability features yet: retries, failover, rate limiting and caching are Phase 2+ work.
+- API subset only: text messages, no tool calling, no `max_completion_tokens` and no `stream_options`. Unsupported fields get a 400 that names the field.

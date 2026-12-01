@@ -25,6 +25,7 @@
     "src",
     "tests",
     "scripts",
+    "examples",
     "vitest.config.ts",
     "vitest.live.config.ts",
     "vitest.db.config.ts",
